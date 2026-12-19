@@ -9,10 +9,15 @@ Target: playable release by **Sunday, December 20, 2026**.
 - [ ] Map(s) for launch
 - [ ] Controls (slide / grapple / ultimate keys, mobile + controller support)
 
-## Build 01 (code done, needs Sven's Studio playtest)
-- [ ] Solo F5 playtest of the grapple-kill route (see README "Build 01 playtest")
+## Build 01 follow-ups
+- [x] Solo F5 playtest (Sven, 2026-12-19): rifle, kills and the grapple-release bonus work
 - [ ] Two-client Server & Clients playtest
 - [ ] Decide: can one grapple release pay the bonus on several airborne kills?
+
+## Build 02 input: Sven's Build 01 playtest notes (2026-12-19)
+- Low frame rate during play (measure first: which scene, FPS, MicroProfiler).
+- Falling is very fast and gravity feels too strong, so the grapple-release kill is hard to pull off.
+- Sven calls these details; the core loop works.
 
 ## Next builds (see KARTON-BUILDS.md)
 - [ ] Build 02: movement feel, lanky rig, Studio-only movement debug overlay

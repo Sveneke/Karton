@@ -3,7 +3,11 @@
 Status of what exists in code. "Untested in-game" means it builds, passes lint/format and unit tests, and was
 reviewed, but nobody has played it in Studio yet. Nothing is marked as working until it has been playtested.
 
-## Build 01: The first grapple kill (all untested in-game)
+## Build 01: The first grapple kill
+
+Solo playtest by Sven on 2026-12-19: the rifle, kills and the grapple-release bonus work. Feel issues are logged
+in TODO.md under Build 02 input. Rows below still say "untested" where nothing specific was confirmed; multiplayer
+is untested.
 
 | Feature | Where | Status |
 | --- | --- | --- |
@@ -14,13 +18,13 @@ reviewed, but nobody has played it in Studio yet. Nothing is marked as working u
 | Sprint, slide (stays low under beams), jump, wallrun, wall jump | `MovementController`, `Config/Movement` | Untested in-game |
 | Shoulder grapple: anchor pick near reticle, steerable pull, release arc, 0.8 s release cooldown | `MovementController` | Untested in-game |
 | Server grapple validation and release credit (landing, death, recovery, expiry clear it) | `MovementService`, `Rules/GrappleCredit` | Unit-tested rules, untested in-game |
-| Original low-poly automatic rifle: 24 mag, reload, headshots, tracers | `WeaponController`, `WeaponService`, `Equipment/RifleModel` | Untested in-game |
+| Original low-poly automatic rifle: 24 mag, reload, headshots, tracers | `WeaponController`, `WeaponService`, `Equipment/RifleModel` | Works solo (Sven) |
 | Server hit validation (cadence, ammo, origin, range, cover from the real firing position), one elimination per life | `WeaponService`, `Rules/EliminationLedger` | Unit-tested ledger, untested in-game |
 | First-person viewmodel (rifle low right, claw upper left, cable), third-person back arm and cable for others | `ViewmodelController`, `ShoulderArmController`, `EquipmentService` | Untested in-game |
 | First-person camera, speed FOV, wallrun roll, shot kick | `CameraController` | Untested in-game |
 | HUD: reticle, ammo, grapple readiness, hit markers, score, cash, itemized reward card, "SPECIAL DELIVERY" | `HudController`, `MatchHudController` | Untested in-game |
 | Solo Practice with orange target, auto switch to Free For All at 2+ players, quick respawn, fast round reset | `MatchService`, `PracticeTargetService`, `GameModeService` | Unit-tested round rules, untested in-game |
-| Itemized payout, practice money separate from competitive | `EconomyService`, `Rules/RewardRules` | Unit-tested rules, untested in-game |
+| Itemized payout, practice money separate from competitive | `EconomyService`, `Rules/RewardRules` | Grapple bonus confirmed solo by Sven |
 
 ## From the skeleton
 
