@@ -51,6 +51,55 @@ export type UltimateDef = {
 	Duration: number, -- seconds the boost lasts
 }
 
-export type MatchPhase = "Intermission" | "Starting" | "InProgress" | "Ending"
+export type MatchPhase = "Practice" | "Intermission" | "Starting" | "InProgress" | "Ending"
+
+-- Movement (client MovementController is the source; replicated as attributes for visuals only)
+export type MoveState = "Ground" | "Sprint" | "Slide" | "Air" | "WallRun" | "Grapple"
+
+export type GrapplePhase = "Idle" | "Deploying" | "Attached" | "Retracting"
+
+-- Client -> server "GrappleState" payload kinds
+export type GrappleReport = "Attach" | "Release"
+
+-- Why a pull ended (client side; sent with Release for diagnostics only)
+export type GrappleEndReason = "Released" | "Timeout" | "LostAnchor" | "Died" | "Recovered" | "RoundReset"
+
+-- Server: produced exactly once per victim life by WeaponService, consumed by match/rewards.
+export type EliminationRecord = {
+	Killer: Player,
+	Victim: Model,
+	VictimPlayer: Player?, -- nil for the practice target
+	LifeId: number,
+	WeaponId: string,
+	Headshot: boolean, -- the killing hit was a head hit
+	Distance: number, -- studs, firing position to hit point
+	Time: number, -- workspace:GetServerTimeNow()
+	IsPractice: boolean,
+}
+
+-- Server-verified movement evidence for one kill (MovementService.GetKillEvidence).
+export type KillEvidence = {
+	Airborne: boolean, -- server raycast: shooter not standing on anything
+	GrappleRelease: boolean, -- a validated grapple release is still credited (not landed, not expired, not died)
+	SinceRelease: number?, -- seconds since that release
+}
+
+-- One line of an itemized reward. Amount lines add cash; Multiplier lines multiply the subtotal.
+export type RewardLine = {
+	Id: string,
+	Label: string,
+	Amount: number?,
+	Multiplier: number?,
+}
+
+-- Server -> killer "RewardPopup" payload. Exactly one per elimination.
+export type RewardSummary = {
+	LifeId: number,
+	Lines: { RewardLine },
+	Total: number,
+	Title: string?, -- e.g. the grapple-release joke banner; presentation decides how to show it
+	Practice: boolean,
+	Balance: number, -- the balance this award went into (practice or competitive)
+}
 
 return {}
