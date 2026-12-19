@@ -208,9 +208,26 @@ local function setupCharacter(player: Player, character: Model)
 
 	local root = character:WaitForChild("HumanoidRootPart", 5) :: BasePart?
 	local humanoid = character:WaitForChild("Humanoid", 5) :: Humanoid?
-	if player.Character ~= character or not root or not humanoid then
+	if player.Character ~= character then
 		return
 	end
+	if not root or not humanoid then
+		-- Broken character: never leave the player dead with CharacterAutoLoads off.
+		warn(`[Karton] MatchService: character for {player.Name} incomplete, respawning`)
+		liveCharacter[player] = nil
+		scheduleRespawn(player, 1)
+		return
+	end
+
+	-- Connect the respawn hook first so no later step can skip it.
+	humanoid.Died:Once(function()
+		-- Ignore characters this service already replaced (round reset, rejoin).
+		if liveCharacter[player] ~= character then
+			return
+		end
+		liveCharacter[player] = nil
+		scheduleRespawn(player, GameModeService.RespawnTime())
+	end)
 
 	local pad = pickPad(player)
 	if pad then
@@ -227,15 +244,6 @@ local function setupCharacter(player: Player, character: Model)
 	end
 
 	WeaponService.Equip(player, MatchConfig.StartingWeapon)
-
-	humanoid.Died:Once(function()
-		-- Ignore characters this service already replaced (round reset, rejoin).
-		if liveCharacter[player] ~= character then
-			return
-		end
-		liveCharacter[player] = nil
-		scheduleRespawn(player, GameModeService.RespawnTime())
-	end)
 end
 
 -- The only place that calls LoadCharacter.
@@ -252,6 +260,7 @@ local function spawnNow(player: Player)
 	loading[player] = nil
 	if not ok then
 		warn(`[Karton] MatchService: LoadCharacter failed for {player.Name}: {err}`)
+		scheduleRespawn(player, 1) -- retry
 	end
 end
 

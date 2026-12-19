@@ -1,20 +1,33 @@
 # Features
 
-Status of what exists in code. "Untested in-game" means it has been linted/built but nobody has played it in
-Studio yet. Nothing is marked as working until it has been playtested.
+Status of what exists in code. "Untested in-game" means it builds, passes lint/format and unit tests, and was
+reviewed, but nobody has played it in Studio yet. Nothing is marked as working until it has been playtested.
+
+## Build 01: The first grapple kill (all untested in-game)
+
+| Feature | Where | Status |
+| --- | --- | --- |
+| Practice arena (low slide route, wallrun wall, grapple anchor over a pit, firing lane, breakable panel, spawns A/B), built from code at y=200 | `ArenaService`, `Config/Arena` | Untested in-game. Sightlines and reachability checked numerically. |
+| Fall recovery (teleport back to the ledge, no death) | `ArenaService` | Untested in-game |
+| Breakable shortcut panel, bounded debris, auto-restore in practice, reset each round | `DestructionService` | Untested in-game |
+| Single input owner with rebindable defaults (WASD, Shift, C, Space, Q/RMB, LMB, R) | `InputController`, `Config/Controls` | Untested in-game |
+| Sprint, slide (stays low under beams), jump, wallrun, wall jump | `MovementController`, `Config/Movement` | Untested in-game |
+| Shoulder grapple: anchor pick near reticle, steerable pull, release arc, 0.8 s release cooldown | `MovementController` | Untested in-game |
+| Server grapple validation and release credit (landing, death, recovery, expiry clear it) | `MovementService`, `Rules/GrappleCredit` | Unit-tested rules, untested in-game |
+| Original low-poly automatic rifle: 24 mag, reload, headshots, tracers | `WeaponController`, `WeaponService`, `Equipment/RifleModel` | Untested in-game |
+| Server hit validation (cadence, ammo, origin, range, cover from the real firing position), one elimination per life | `WeaponService`, `Rules/EliminationLedger` | Unit-tested ledger, untested in-game |
+| First-person viewmodel (rifle low right, claw upper left, cable), third-person back arm and cable for others | `ViewmodelController`, `ShoulderArmController`, `EquipmentService` | Untested in-game |
+| First-person camera, speed FOV, wallrun roll, shot kick | `CameraController` | Untested in-game |
+| HUD: reticle, ammo, grapple readiness, hit markers, score, cash, itemized reward card, "SPECIAL DELIVERY" | `HudController`, `MatchHudController` | Untested in-game |
+| Solo Practice with orange target, auto switch to Free For All at 2+ players, quick respawn, fast round reset | `MatchService`, `PracticeTargetService`, `GameModeService` | Unit-tested round rules, untested in-game |
+| Itemized payout, practice money separate from competitive | `EconomyService`, `Rules/RewardRules` | Unit-tested rules, untested in-game |
+
+## From the skeleton
 
 | Feature | Status |
 | --- | --- |
-| Rojo project + Studio live sync | Builds with `rojo build`. Untested in Studio. |
-| Service/Controller loader | Implemented. Untested in-game. |
-| Remote declarations (`Net`) | Implemented. Untested in-game. |
-| Match loop (Intermission → Starting → InProgress → Ending) | Skeleton: phases + timers broadcast. Untested in-game. |
-| Game mode rotation (TDM ↔ FFA) | Skeleton: team assignment, time limit only. Untested in-game. |
-| Placeholder HUD (phase + countdown) | Implemented. Untested in-game. |
+| Rojo project + Studio live sync | Confirmed by Sven on 2026-12-19 (skeleton loads in Studio). |
+| Service/Controller loader, remotes (`Net`) | Confirmed loading in Studio with the skeleton. |
 | Relative team tint (blue friends / orange enemies) | Implemented for default avatars. Untested in-game. |
-| Sprint (hold Left Shift) | Implemented. Untested in-game. |
-| Random mid-match events | Picks and announces an event ~every 60s during a match; no effects yet. Untested in-game. |
-| Ultimate selection (server side) | Accepts a sin choice; no UI, countdown or effects. Untested in-game. |
-| In-memory money | Stub only, nothing awards money yet. |
-| Weapons | Config pipeline + two placeholder weapons; no firing yet. |
-| Destructible environment | Stub only (counts parts tagged `Destructible`). |
+| Random mid-match events | Announced ~every 60s during a round; no effects yet. |
+| Ultimate selection (server side) | Accepts a sin choice; no UI, countdown or effects. |

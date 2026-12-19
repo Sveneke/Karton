@@ -122,3 +122,17 @@ CameraController.GetAimRay(): Ray                  -- center reticle ray; weapon
 
 Death, respawn and round change: every client controller resets its per-character state on
 `Humanoid.Died` / `CharacterAdded`, and must not create a second connection to input signals.
+
+## Additions agreed during integration
+
+- `WeaponController.WeaponId`, `WeaponController.HitConfirmed`; `WeaponService.CanDamage`, `ResetLedger`,
+  `IsCombatEnabled`, `GetState`. `WeaponState` also carries `LastShotId`, `ReloadRemaining`, `CombatEnabled`.
+- `CameraController.GetCameraCFrame()` (includes this frame's kick and roll).
+- `MatchHudController.StateChanged` / `GetState()`: the only client listener of `MatchState`; other HUD reads it.
+- `EconomyService.Awarded` signal (MatchService scores from it). `EliminationFeed` carries `Practice`.
+- `TeamService.Relationship(viewer, other) -> "Self" | "Friendly" | "Opponent"`.
+- `ArenaService.GetRecoveryCFrame`, `DestructionService.IsBroken`, `ViewmodelController.IsActive`.
+- Render order: movement Input+1, camera pre Camera-1 / post Camera+1, weapon Camera+1, viewmodel Camera+2,
+  HUD Camera+3.
+- `InputController` lets Jump and Sprint through even when Roblox marked them processed (default controls and
+  shift-lock bind those keys); `EnableMouseLockOption` is off in `default.project.json`.

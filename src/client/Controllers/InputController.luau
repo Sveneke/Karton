@@ -30,9 +30,10 @@ local InputController = {
 }
 
 -- Actions that still start when the input was "processed". Roblox's default control script binds
--- Space through ContextActionService, which marks it processed, so Jump must pass through.
+-- Space (and shift-lock binds LeftShift) through ContextActionService, which marks them processed,
+-- so Jump and Sprint must pass through.
 -- A focused TextBox (chat) still blocks everything.
-local PASS_THROUGH_PROCESSED: { [string]: boolean } = { Jump = true }
+local PASS_THROUGH_PROCESSED: { [string]: boolean } = { Jump = true, Sprint = true }
 
 -- binding -> list of actions using it
 local byBinding: { [any]: { string } } = {}

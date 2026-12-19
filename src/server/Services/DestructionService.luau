@@ -166,9 +166,8 @@ end
 local function schedulePracticeRestore(part: BasePart)
 	local gen = generation[part]
 	task.delay(ArenaConfig.PracticeAutoResetSeconds, function()
-		local tries = 0
-		while generation[part] == gen and broken[part] and overlapsCharacter(part) and tries < 20 do
-			tries += 1
+		-- Wait as long as someone stands inside it (never restore collision onto a player).
+		while generation[part] == gen and broken[part] and overlapsCharacter(part) do
 			task.wait(0.5)
 		end
 		if generation[part] == gen and broken[part] then

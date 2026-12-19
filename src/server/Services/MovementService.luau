@@ -26,6 +26,7 @@
 local CollectionService = game:GetService("CollectionService")
 local PhysicsService = game:GetService("PhysicsService")
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
@@ -41,7 +42,6 @@ local Tags = TagsModule.Tags
 local Attributes = TagsModule.Attributes
 
 local LOW_COLLISION_GROUP = "KartonLowStance"
-local POLL_INTERVAL = 0.1 -- TEMP grounded poll for players holding release credit
 local AIRBORNE_EXTRA = 1.5 -- TEMP ray length beyond HipHeight + root half-height
 local MIN_STATE_INTERVAL = 0.05 -- TEMP drop MovementState reports faster than this (client sends <= 10/s)
 
@@ -241,11 +241,18 @@ local function onGrappleState(player: Player, report: any, anchor: any, point: a
 	end
 end
 
+local GROUNDED_STATES: { [string]: boolean } = { Ground = true, Sprint = true, Slide = true }
+
 local function onMovementState(player: Player, state: any)
 	if typeof(state) ~= "string" or not VALID_MOVE_STATES[state] then
 		return
 	end
 	local s = getState(player)
+	-- A grounded report from the owner can only take credit away, never grant it, so trust it
+	-- (catches one-frame bunny-hop landings the server raycast might miss).
+	if GROUNDED_STATES[state] and s.credit.releasedAt ~= nil then
+		MovementService.ClearCredit(player, "Landed")
+	end
 	local now = os.clock()
 	if now - s.lastStateAt < MIN_STATE_INTERVAL then
 		return
@@ -380,10 +387,8 @@ function MovementService.Start()
 		onPlayerAdded(player)
 	end
 
-	while true do
-		task.wait(POLL_INTERVAL)
-		pollLanding()
-	end
+	-- Every frame, but only players holding release credit are raycast.
+	RunService.Heartbeat:Connect(pollLanding)
 end
 
 return MovementService
