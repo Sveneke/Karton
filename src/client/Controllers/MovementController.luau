@@ -256,6 +256,10 @@ local function refreshParams(force: boolean)
 	solidParams.FilterDescendantsInstances = list
 end
 
+-- WASD as the ControlModule's local move vector (X right, Z back). If the PlayerModule controls are
+-- missing (Sven's Build 02 playtest: "controls no", so sprint, slide and steering never saw WASD), the
+-- same vector is rebuilt from Humanoid.MoveDirection, which the default controls set every frame
+-- before this step runs.
 local function getMoveVector(): Vector3
 	if controls then
 		local ok, v = pcall(function()
@@ -265,7 +269,23 @@ local function getMoveVector(): Vector3
 			return v
 		end
 	end
-	return Vector3.zero
+	local c = ctx
+	local camera = Workspace.CurrentCamera
+	if not c or not camera then
+		return Vector3.zero
+	end
+	local dir = c.humanoid.MoveDirection
+	if dir.Magnitude < 0.05 then
+		return Vector3.zero
+	end
+	local look = camera.CFrame.LookVector
+	local flatLook = Vector3.new(look.X, 0, look.Z)
+	if flatLook.Magnitude < 1e-3 then
+		return Vector3.zero
+	end
+	flatLook = flatLook.Unit
+	local right = flatLook:Cross(Vector3.yAxis)
+	return Vector3.new(dir:Dot(right), 0, -dir:Dot(flatLook))
 end
 
 -- WASD as a horizontal world direction relative to the camera yaw (magnitude 0..1).
@@ -1475,20 +1495,30 @@ function MovementController.Start()
 	grappleNet = Net.Event("GrappleState")
 	stateNet = Net.Event("MovementState")
 
-	local playerScripts = player:WaitForChild("PlayerScripts", 10)
-	local playerModule = playerScripts and playerScripts:WaitForChild("PlayerModule", 10)
-	if playerModule and playerModule:IsA("ModuleScript") then
+	-- Find the PlayerModule controls in the background so input and the step bind right away. Until
+	-- (or unless) they are found, getMoveVector falls back to Humanoid.MoveDirection.
+	task.spawn(function()
 		local requireAny: any = require -- PlayerModule is a Roblox-provided module (not statically typed)
-		local ok, result = pcall(function()
-			return requireAny(playerModule):GetControls()
-		end)
-		if ok then
-			controls = result
+		local lastError = "PlayerModule not found"
+		for _ = 1, 15 do
+			local playerScripts = player:FindFirstChildOfClass("PlayerScripts")
+			local playerModule = playerScripts and playerScripts:FindFirstChild("PlayerModule")
+			if playerModule and playerModule:IsA("ModuleScript") then
+				local ok, result = pcall(function()
+					return requireAny(playerModule):GetControls()
+				end)
+				if ok and result ~= nil then
+					controls = result
+					return
+				end
+				lastError = tostring(result)
+			end
+			task.wait(2)
 		end
-	end
-	if not controls then
-		warn("[Karton] MovementController: no PlayerModule controls; momentum steering disabled")
-	end
+		warn(
+			`[Karton] MovementController: no PlayerModule controls ({lastError}); using Humanoid.MoveDirection`
+		)
+	end)
 
 	if InputController then
 		InputController.ActionBegan:Connect(function(action: string)
