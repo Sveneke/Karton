@@ -25,6 +25,7 @@ local Attributes = {
 	GrapplePhase = "KartonGrapplePhase", -- Types.GrapplePhase
 	GrapplePoint = "KartonGrapplePoint", -- Vector3 world anchor point while attached
 	MoveState = "KartonMoveState", -- Types.MoveState, throttled from the owning client
+	Reloading = "KartonReloading", -- boolean, set by WeaponService (cosmetic: third-person reload pose)
 	RecoveredAt = "KartonRecoveredAt", -- number (workspace:GetServerTimeNow()) when fall recovery teleported you
 
 	-- On Destructible parts

@@ -24,7 +24,7 @@
       },
       "$properties": {
         "CharacterWalkSpeed": 20,
-        "CharacterJumpPower": 50,
+        "CharacterJumpPower": 42.2,
         "EnableMouseLockOption": false
       }
     },

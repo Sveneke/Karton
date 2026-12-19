@@ -20,6 +20,12 @@
 	Also registers the "KartonLowStance" collision group the client uses for the upper body while sliding
 	(it does not collide with Default, so only the HumanoidRootPart sets the slide height).
 
+	Gravity (Build 02): the only writer of Workspace.Gravity. Start sets Movement.Gravity (TEMP) once;
+	MovementService.SetGravity(g?) is the hook for a later Low Gravity event (nil restores the config value).
+	The client derives jump speeds from Workspace.Gravity, so jump heights follow automatically.
+	Lower gravity only lengthens airtime: credit still expires by time (Economy.GrappleReleaseWindow) and
+	still clears on landing, so the release float needs no extra server rule.
+
 	Times use os.clock() on the server.
 ]]
 
@@ -59,6 +65,8 @@ type PlayerState = {
 	anchor: BasePart?, -- currently attached anchor (validated)
 	lastReleaseAt: number,
 	lastStateAt: number,
+	pendingMoveState: string?, -- newest report waiting for the throttle interval
+	moveStateFlushScheduled: boolean,
 	charConns: { RBXScriptConnection },
 }
 
@@ -94,6 +102,8 @@ local function getState(player: Player): PlayerState
 			anchor = nil,
 			lastReleaseAt = -math.huge,
 			lastStateAt = -math.huge,
+			pendingMoveState = nil,
+			moveStateFlushScheduled = false,
 			charConns = {},
 		}
 		states[player] = s
@@ -144,6 +154,16 @@ function MovementService.IsAirborne(player: Player): boolean
 	local length = humanoid.HipHeight + root.Size.Y / 2 + AIRBORNE_EXTRA
 	-- Raycasts skip CanQuery = false parts on their own; characters and Cosmetic are excluded.
 	return Workspace:Raycast(root.Position, Vector3.new(0, -length, 0), rayParams) == nil
+end
+
+-- The only writer of Workspace.Gravity. nil restores Config/Movement.Gravity. Replicates to clients.
+function MovementService.SetGravity(gravity: number?)
+	local g = gravity or Movement.Gravity
+	if typeof(g) ~= "number" or g ~= g or g <= 0 then
+		warn(`[Karton] MovementService.SetGravity: ignoring invalid gravity {g}`)
+		return
+	end
+	Workspace.Gravity = g
 end
 
 function MovementService.ClearCredit(player: Player, reason: string)
@@ -253,14 +273,31 @@ local function onMovementState(player: Player, state: any)
 	if GROUNDED_STATES[state] and s.credit.releasedAt ~= nil then
 		MovementService.ClearCredit(player, "Landed")
 	end
-	local now = os.clock()
-	if now - s.lastStateAt < MIN_STATE_INTERVAL then
+	-- Throttled, but the newest report always lands: one that arrives too soon is applied when the
+	-- interval passes, so network jitter cannot leave a stale MoveState (remote poses read it).
+	s.pendingMoveState = state
+	if s.moveStateFlushScheduled then
 		return
 	end
-	s.lastStateAt = now
-	local character = player.Character
-	if character then
-		character:SetAttribute(Attributes.MoveState, state)
+	local function flush()
+		s.moveStateFlushScheduled = false
+		local latest = s.pendingMoveState
+		s.pendingMoveState = nil
+		if latest == nil or states[player] ~= s then
+			return
+		end
+		s.lastStateAt = os.clock()
+		local character = player.Character
+		if character then
+			character:SetAttribute(Attributes.MoveState, latest)
+		end
+	end
+	local wait = MIN_STATE_INTERVAL - (os.clock() - s.lastStateAt)
+	if wait <= 0 then
+		flush()
+	else
+		s.moveStateFlushScheduled = true
+		task.delay(wait, flush)
 	end
 end
 
@@ -352,6 +389,8 @@ function MovementService.Init(reg: { [string]: any })
 end
 
 function MovementService.Start()
+	MovementService.SetGravity(nil)
+
 	local ok, err = pcall(function()
 		if not PhysicsService:IsCollisionGroupRegistered(LOW_COLLISION_GROUP) then
 			PhysicsService:RegisterCollisionGroup(LOW_COLLISION_GROUP)

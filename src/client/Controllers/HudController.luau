@@ -7,8 +7,11 @@
 	  - confirmed hit marker (hit / headshot / kill / headshot kill: shape + text, not color alone)
 	  - ammo and reload state, grapple readiness and an in-world bracket on the anchor Q would hit
 	  - own kills and the leader (from MatchState Scores), competitive cash and separate practice money
-	  - itemized reward cards (RewardPopup): every line, the total and the config Title beside it.
-	    Cards stack and queue; none is ever dropped.
+	  - itemized reward cards (RewardPopup): lines slide/pop in one by one (amount right-aligned, the
+	    multiplier as a big "xN"), the trickshot line (RewardHighlightIds) is a filled bar with a ">>" tag,
+	    the total counts up next to its display-only math ("$300 x2"), then the config Title stamps in.
+	    Cards stack and queue; none is ever dropped (busy queue = faster reveal and shorter stay).
+	    Placed relative to the reticle, so the card sits the same on 16:9 and 32:9.
 	  - a small elimination feed (EliminationFeed)
 
 	Built once in Start (ResetOnSpawn = false, IgnoreGuiInset = true) and never rebuilt on respawn.
@@ -32,7 +35,16 @@ local TUNING = {
 	RewardCardTime = 3.2, -- TEMP seconds a reward card stays after it finishes revealing
 	RewardCardTimeBusy = 1.6, -- TEMP shorter stay while more cards are waiting
 	RewardMaxVisible = 3, -- cards on screen at once; the rest wait in a queue (never dropped)
-	RewardLineDelay = 0.07, -- TEMP seconds between revealed lines
+	RewardLineDelay = 0.09, -- TEMP seconds between revealed lines (x0.6 while more cards wait)
+	RewardLinePop = 0.14, -- TEMP seconds a line takes to slide/fade in
+	RewardHighlightPop = 1.35, -- TEMP start scale of the trickshot line pop (others 1.15)
+	RewardCountTime = 0.35, -- TEMP seconds the total counts up
+	RewardStampFrom = 2.2, -- TEMP start scale of the title stamp
+	RewardStampTime = 0.28, -- TEMP seconds of the stamp pop
+	RewardSlide = 18, -- px a line slides in from the left
+	RewardCardWidth = 340,
+	-- Line ids (prefix match) drawn as the highlight bar. Only presentation; reward math is untouched.
+	RewardHighlightIds = { "GrappleRelease" },
 	FeedTime = 4.5, -- TEMP
 	FeedMax = 4,
 	HitTime = 0.22, -- TEMP
@@ -66,6 +78,7 @@ local player = Players.LocalPlayer
 local MovementController: any = nil
 local WeaponController: any = nil
 local MatchHudController: any = nil
+local AudioController: any = nil
 
 local gui: ScreenGui
 local safe: Frame
@@ -218,7 +231,7 @@ local function buildCenter(parent: Instance)
 	rewardList.BackgroundTransparency = 1
 	rewardList.AnchorPoint = Vector2.new(0, 0)
 	rewardList.Position = UDim2.new(0.5, 70, 0.5, 60)
-	rewardList.Size = UDim2.fromOffset(330, 400)
+	rewardList.Size = UDim2.fromOffset(TUNING.RewardCardWidth, 400)
 	rewardList.Parent = parent
 	local rewardListScale = Instance.new("UIScale")
 	rewardListScale.Name = "Scale"
@@ -622,16 +635,117 @@ end
 
 local pumpRewards: () -> ()
 
-local function lineText(line: { [string]: any }): string
+local function playSfx(name: string, speed: number?, volume: number?)
+	local a = AudioController
+	if a and type(a.Play) == "function" then
+		a.Play(name, speed, volume)
+	end
+end
+
+local function isHighlight(line: { [string]: any }): boolean
+	local id = line.Id
+	if type(id) ~= "string" then
+		return false
+	end
+	for _, prefix in TUNING.RewardHighlightIds do
+		if string.sub(id, 1, #prefix) == prefix then
+			return true
+		end
+	end
+	return false
+end
+
+type RowSpec = { left: string, right: string, multiplier: boolean, highlight: boolean }
+
+local function rowSpec(line: { [string]: any }): RowSpec
 	local label = tostring(line.Label or line.Id or "")
+	local highlight = isHighlight(line)
 	if type(line.Multiplier) == "number" then
 		local trimmed = string.gsub(label, "%s+[Mm]ultiplier$", "")
-		return `x{fmtNumber(line.Multiplier)}  {trimmed}`
+		return {
+			left = trimmed,
+			right = `x{fmtNumber(line.Multiplier)}`,
+			multiplier = true,
+			highlight = highlight,
+		}
 	end
 	if type(line.Amount) == "number" then
-		return `{label}  +{fmtNumber(line.Amount)}`
+		return {
+			left = label,
+			right = `+${fmtNumber(line.Amount)}`,
+			multiplier = false,
+			highlight = highlight,
+		}
 	end
-	return label
+	return { left = label, right = "", multiplier = false, highlight = highlight }
+end
+
+-- One revealable row: a layout holder that keeps its size, and an inner frame that slides and pops in.
+type Row = { holder: Frame, inner: Frame, scale: UIScale, labels: { TextLabel }, fill: number, big: boolean }
+
+local function makeRow(parent: Instance, order: number, height: number, highlight: boolean): Row
+	local holder = Instance.new("Frame")
+	holder.Name = `Row{order}`
+	holder.LayoutOrder = order
+	holder.BackgroundTransparency = 1
+	holder.Size = UDim2.new(1, 0, 0, height)
+	holder.Parent = parent
+	local inner = Instance.new("Frame")
+	inner.Name = "Inner"
+	inner.AnchorPoint = Vector2.new(0, 0.5)
+	inner.Position = UDim2.new(0, -TUNING.RewardSlide, 0.5, 0)
+	inner.Size = UDim2.fromScale(1, 1)
+	inner.BorderSizePixel = 0
+	inner.BackgroundColor3 = COLORS.Money
+	inner.BackgroundTransparency = 1
+	inner.Parent = holder
+	if highlight then
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 4)
+		c.Parent = inner
+	end
+	local scale = Instance.new("UIScale")
+	scale.Parent = inner
+	return {
+		holder = holder,
+		inner = inner,
+		scale = scale,
+		labels = {},
+		fill = if highlight then 0.05 else 1,
+		big = highlight,
+	}
+end
+
+local function rowLabel(row: Row, name: string, font: Enum.Font, size: number, color: Color3): TextLabel
+	local l = text(row.inner, name, font, size)
+	l.TextColor3 = color
+	l.TextTransparency = 1
+	local s = l:FindFirstChildOfClass("UIStroke")
+	if s then
+		s.Transparency = 1
+	end
+	table.insert(row.labels, l)
+	return l
+end
+
+local function revealRow(row: Row, fast: boolean)
+	local t = if fast then TUNING.RewardLinePop * 0.6 else TUNING.RewardLinePop
+	local info = TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	TweenService:Create(row.inner, info, {
+		Position = UDim2.new(0, 0, 0.5, 0),
+		BackgroundTransparency = row.fill,
+	}):Play()
+	for _, l in row.labels do
+		TweenService:Create(l, info, { TextTransparency = 0 }):Play()
+		local s = l:FindFirstChildOfClass("UIStroke")
+		if s and l:GetAttribute("NoStroke") ~= true then
+			TweenService:Create(s, info, { Transparency = 0.25 }):Play()
+		end
+	end
+	row.scale.Scale = if row.big then TUNING.RewardHighlightPop else 1.15
+	TweenService:Create(row.scale, TweenInfo.new(t * 1.6, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Scale = 1,
+	}):Play()
 end
 
 local function showReward(summary: { [string]: any })
@@ -644,8 +758,10 @@ local function showReward(summary: { [string]: any })
 
 	local card = panel(rewardList, "Reward")
 	card.LayoutOrder = rewardOrder
-	card.Size = UDim2.fromOffset(330, 0)
+	card.Size = UDim2.fromOffset(TUNING.RewardCardWidth, 0)
 	card.AutomaticSize = Enum.AutomaticSize.Y
+	local cardScale = Instance.new("UIScale")
+	cardScale.Parent = card
 	-- Left edge bar: a shape cue for "money for you" (solid = real cash, thin = practice).
 	local edge = Instance.new("Frame")
 	edge.Name = "Edge"
@@ -661,16 +777,15 @@ local function showReward(summary: { [string]: any })
 	content.Parent = card
 	local pad = Instance.new("UIPadding")
 	pad.PaddingLeft = UDim.new(0, 12)
-	pad.PaddingRight = UDim.new(0, 8)
+	pad.PaddingRight = UDim.new(0, 10)
 	pad.PaddingTop = UDim.new(0, 6)
 	pad.PaddingBottom = UDim.new(0, 6)
 	pad.Parent = content
 	local layout = Instance.new("UIListLayout")
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Padding = UDim.new(0, 1)
+	layout.Padding = UDim.new(0, 2)
 	layout.Parent = content
 
-	local rows: { GuiObject } = {}
 	if practice then
 		local head = text(content, "PracticeTag", Enum.Font.GothamBlack, 12)
 		head.LayoutOrder = 0
@@ -679,69 +794,171 @@ local function showReward(summary: { [string]: any })
 		head.TextColor3 = COLORS.Dim
 		head.Text = "PRACTICE MONEY (not competitive)"
 	end
+
+	-- Every line is built up front (card keeps its size) and revealed in order.
+	local rows: { Row } = {}
+	local subtotal = 0
+	local mult = 1
 	for i, raw in lines do
 		if type(raw) ~= "table" then
 			continue
 		end
-		local row = text(content, `Line{i}`, Enum.Font.GothamBold, 15)
-		row.LayoutOrder = i
-		row.Size = UDim2.new(1, 0, 0, 18)
-		row.TextXAlignment = Enum.TextXAlignment.Left
-		row.Text = lineText(raw)
-		row.TextColor3 = if type(raw.Multiplier) == "number" then COLORS.Head else COLORS.White
-		row.Visible = false
+		local line = raw :: { [string]: any }
+		if type(line.Amount) == "number" then
+			subtotal += line.Amount
+		end
+		if type(line.Multiplier) == "number" then
+			mult *= line.Multiplier
+		end
+		local spec = rowSpec(line)
+		local hl = spec.highlight and not practice
+		local row = makeRow(content, i, if hl then 24 else 19, hl)
+		local ink = if hl then COLORS.Panel elseif spec.multiplier then COLORS.Head else COLORS.White
+		local leftX = 0
+		if hl then
+			-- Shape cue for the trickshot line: a ">>" chevron tag on a filled bar (not color alone).
+			local chev = rowLabel(row, "Chevron", Enum.Font.GothamBlack, 16, ink)
+			chev:SetAttribute("NoStroke", true)
+			chev.Position = UDim2.fromOffset(4, 0)
+			chev.Size = UDim2.new(0, 22, 1, 0)
+			chev.Text = ">>"
+			leftX = 28
+		end
+		local left = rowLabel(
+			row,
+			"Label",
+			if hl then Enum.Font.GothamBlack else Enum.Font.GothamBold,
+			if hl then 16 else 15,
+			ink
+		)
+		left.Position = UDim2.fromOffset(leftX, 0)
+		left.Size = UDim2.new(1, -(leftX + 70), 1, 0)
+		left.TextXAlignment = Enum.TextXAlignment.Left
+		-- Long labels shrink to fit instead of being cut off (narrow cards, long config labels).
+		left.TextScaled = true
+		local fit = Instance.new("UITextSizeConstraint")
+		fit.MaxTextSize = if hl then 16 else 15
+		fit.MinTextSize = 9
+		fit.Parent = left
+		left.Text = if hl then string.upper(spec.left) else spec.left
+		local right = rowLabel(row, "Value", Enum.Font.GothamBlack, if spec.multiplier then 20 else 16, ink)
+		right.AnchorPoint = Vector2.new(1, 0)
+		right.Position = UDim2.new(1, -4, 0, 0)
+		right.Size = UDim2.new(0, 70, 1, 0)
+		right.TextXAlignment = Enum.TextXAlignment.Right
+		right.Text = spec.right
+		if hl then
+			left:SetAttribute("NoStroke", true)
+			right:SetAttribute("NoStroke", true)
+		end
 		table.insert(rows, row)
 	end
 
-	local totalRow = Instance.new("Frame")
-	totalRow.Name = "Total"
-	totalRow.LayoutOrder = #lines + 1
-	totalRow.BackgroundTransparency = 1
-	totalRow.Size = UDim2.new(1, 0, 0, 34)
-	totalRow.Visible = false
-	totalRow.Parent = content
-	local totalLabel = text(totalRow, "Amount", Enum.Font.GothamBlack, 26)
-	totalLabel.Size = UDim2.new(0, 130, 1, 0)
+	-- Total: counts up from 0. The math beside it is display only; the number is the server's Total.
+	local totalRow = makeRow(content, #lines + 1, 34, false)
+	local totalColor = if practice then COLORS.Dim else COLORS.Money
+	local totalLabel = rowLabel(totalRow, "Amount", Enum.Font.GothamBlack, 28, totalColor)
+	totalLabel.Size = UDim2.new(0.55, 0, 1, 0)
 	totalLabel.TextXAlignment = Enum.TextXAlignment.Left
-	totalLabel.TextColor3 = if practice then COLORS.Dim else COLORS.Money
-	totalLabel.Text = `+${total}`
-	table.insert(rows, totalRow)
+	totalLabel.Text = "+$0"
+	if mult ~= 1 and subtotal > 0 then
+		local mathLabel = rowLabel(totalRow, "Math", Enum.Font.GothamBold, 14, COLORS.Dim)
+		mathLabel.AnchorPoint = Vector2.new(1, 0)
+		mathLabel.Position = UDim2.new(1, -4, 0, 0)
+		mathLabel.Size = UDim2.new(0.45, 0, 1, 0)
+		mathLabel.TextXAlignment = Enum.TextXAlignment.Right
+		mathLabel.Text = `${fmtNumber(subtotal)} x{fmtNumber(mult)}`
+	end
 
-	local titleLabel: TextLabel? = nil
+	-- Title stamp (e.g. SPECIAL DELIVERY, text from the server summary / config): the punchline.
+	local stamp: Frame? = nil
+	local stampScale: UIScale? = nil
 	if title then
-		-- The joke title sits big beside the payout. Text comes from the server summary (config).
-		local tl = text(totalRow, "Title", Enum.Font.GothamBlack, 22)
-		tl.AnchorPoint = Vector2.new(1, 0.5)
-		tl.Position = UDim2.new(1, 0, 0.5, 0)
-		tl.Size = UDim2.new(1, -120, 1, 0)
+		local holder = Instance.new("Frame")
+		holder.Name = "TitleRow"
+		holder.LayoutOrder = #lines + 2
+		holder.BackgroundTransparency = 1
+		holder.Size = UDim2.new(1, 0, 0, 34)
+		holder.Parent = content
+		local tag = Instance.new("Frame")
+		tag.Name = "Stamp"
+		tag.AnchorPoint = Vector2.new(0.5, 0.5)
+		tag.Position = UDim2.fromScale(0.5, 0.5)
+		tag.Size = UDim2.new(1, -8, 0, 30)
+		tag.Rotation = -3
+		tag.BorderSizePixel = 0
+		tag.BackgroundColor3 = if practice then COLORS.Dim else COLORS.Head
+		tag.Visible = false
+		tag.Parent = holder
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 4)
+		corner.Parent = tag
+		local border = Instance.new("UIStroke")
+		border.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		border.Color = COLORS.Outline
+		border.Thickness = 2
+		border.Parent = tag
+		local tl = Instance.new("TextLabel")
+		tl.Name = "Title"
+		tl.BackgroundTransparency = 1
+		tl.Size = UDim2.fromScale(1, 1)
+		tl.Font = Enum.Font.GothamBlack
 		tl.TextScaled = true
-		tl.TextXAlignment = Enum.TextXAlignment.Right
-		tl.TextColor3 = COLORS.Head
-		tl.Rotation = -4
-		tl.Text = title
-		tl.Visible = false
-		local pop = Instance.new("UIScale")
-		pop.Parent = tl
-		titleLabel = tl
+		tl.TextColor3 = COLORS.Panel
+		tl.Text = `!! {string.upper(title)} !!`
+		tl.Parent = tag
+		local tlPad = Instance.new("UIPadding")
+		tlPad.PaddingTop = UDim.new(0, 3)
+		tlPad.PaddingBottom = UDim.new(0, 3)
+		tlPad.Parent = tl
+		local sc = Instance.new("UIScale")
+		sc.Parent = tag
+		stamp = tag
+		stampScale = sc
 	end
 
 	task.spawn(function()
-		for _, row in rows do
-			row.Visible = true
-			task.wait(TUNING.RewardLineDelay)
-		end
-		local tl = titleLabel
-		if tl then
-			tl.Visible = true
-			local pop = tl:FindFirstChildOfClass("UIScale")
-			if pop then
-				pop.Scale = 1.8
-				TweenService
-					:Create(pop, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-						Scale = 1,
-					})
-					:Play()
+		local fast = #rewardQueue > 0 -- others waiting: reveal quicker, never skip
+		local delay = if fast then TUNING.RewardLineDelay * 0.6 else TUNING.RewardLineDelay
+		for i, row in rows do
+			if not card.Parent then
+				break
 			end
+			revealRow(row, fast)
+			if row.big then
+				playSfx("RewardBig")
+				task.wait(delay * 2) -- let the trickshot line land on its own beat
+			else
+				playSfx("RewardTick", 1 + 0.08 * (i - 1))
+				task.wait(delay)
+			end
+		end
+		-- Count up the total (time based, so it ends on the exact number at any frame rate).
+		revealRow(totalRow, fast)
+		local countTime = if fast then TUNING.RewardCountTime * 0.6 else TUNING.RewardCountTime
+		local t0 = os.clock()
+		while card.Parent do
+			local a = math.clamp((os.clock() - t0) / math.max(countTime, 1e-3), 0, 1)
+			local eased = 1 - (1 - a) * (1 - a)
+			totalLabel.Text = `+${math.floor(total * eased + 0.5)}`
+			if a >= 1 then
+				break
+			end
+			task.wait()
+		end
+		totalLabel.Text = `+${fmtNumber(total)}`
+		playSfx("RewardTotal")
+		local tag = stamp
+		local sc = stampScale
+		if tag and sc then
+			tag.Visible = true
+			sc.Scale = TUNING.RewardStampFrom
+			TweenService:Create(
+				sc,
+				TweenInfo.new(TUNING.RewardStampTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+				{ Scale = 1 }
+			):Play()
+			playSfx("RewardBig", 1.25)
 		end
 		-- Stay; leave sooner while others wait so the queue drains without dropping anything.
 		local stay = 0
@@ -751,6 +968,15 @@ local function showReward(summary: { [string]: any })
 				break
 			end
 			stay += task.wait(0.1)
+		end
+		if card.Parent then
+			local out = TweenService:Create(
+				cardScale,
+				TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+				{ Scale = 0 }
+			)
+			out:Play()
+			task.wait(0.12)
 		end
 		card:Destroy()
 		rewardActive -= 1
@@ -884,6 +1110,7 @@ function HudController.Init(registry: { [string]: any })
 	MovementController = registry.MovementController
 	WeaponController = registry.WeaponController
 	MatchHudController = registry.MatchHudController
+	AudioController = registry.AudioController
 end
 
 function HudController.Start()

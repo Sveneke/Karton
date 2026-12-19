@@ -59,7 +59,7 @@ Studio stay in the place file and are saved by publishing from Studio.
 After connecting and pressing Play you should see, in Output:
 
 - `[Karton] Server: loaded 12 modules`
-- `[Karton] Client: loaded 11 modules`
+- `[Karton] Client: loaded 13 modules`
 - you spawn in first person holding a rifle, with a `PRACTICE` banner and an orange target down the lane
 
 If any of that is missing, check [Known issues](docs/KNOWN_ISSUES.md) and send the Output text.
@@ -74,6 +74,18 @@ Route: from spawn, sprint and slide under the low beam into the lane (low route)
 the long wall, wallrun, look at the glowing anchor above the pit, hold Q, let go mid-swing and shoot the orange
 target before you land. A kill like that shows **SPECIAL DELIVERY** with the bonus math. Landing first removes
 the bonus. Falling into the pit puts you back on the ledge.
+
+## Build 02 playtest (movement feel)
+
+Studio-only debug keys: **F3** movement overlay (FPS, state, speed, fall speed, grapple release, cooldown, float,
+gravity, plus a log of your last 6 runs), **F4** cycles a fake low frame rate (off / 30 / 15 / 10 FPS),
+**F6** clears the run log. None of these work outside Studio.
+
+What changed: gravity 140 instead of 196 (same jump height, longer air time), falls cap at 75 studs/s, and a
+0.6 s slow-fall right after you let go of a real grapple pull. Thin, tall bodies with procedural poses (rifle in
+both hands, slide, wallrun lean, grapple reach, landing dip). Camera stays under the slide beam, landing dip,
+placeholder sounds, animated reward card. All numbers are TEMP in `src/shared/Config/Movement.luau`,
+`CharacterLook.luau` and the `Tuning` tables at the top of each controller.
 
 ## Command-line tools
 
