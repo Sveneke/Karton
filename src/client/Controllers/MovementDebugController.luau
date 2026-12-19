@@ -195,6 +195,20 @@ local function buildText(): string
 			fmt(info.SinceRelease, 2), fmt(info.CooldownLeft, 2), fmt(info.FloatLeft, 2)
 		table.insert(lines, `release {since}s ago  cooldown {cooldown}  float {float}`)
 		table.insert(lines, `gravity {fmt(info.Gravity, 1)}  last end {info.LastEndReason or "-"}`)
+		local yn = function(b: boolean): string
+			return if b then "yes" else "no"
+		end
+		table.insert(
+			lines,
+			`input shift {yn(info.ShiftDown)}  sprint {yn(info.SprintHeld)}  move {fmt(info.MoveInput, 2)}`
+				.. `  controls {yn(info.HasControls)}  char {yn(info.HasCharacter)}  walkspeed {fmt(
+					info.WalkSpeed,
+					1
+				)}`
+		)
+		if info.StepError then
+			table.insert(lines, `STEP ERROR {string.sub(info.StepError, 1, 120)}`)
+		end
 	else
 		table.insert(lines, "MovementController missing")
 	end

@@ -39,10 +39,12 @@ local PhysicsService = game:GetService("PhysicsService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Movement = require(Shared.Config.Movement)
+local Controls = require(Shared.Config.Controls)
 local Net = require(Shared.Net)
 local Signal = require(Shared.Util.Signal)
 local Types = require(Shared.Types)
@@ -65,6 +67,14 @@ export type DebugInfo = {
 	LastEndReason: GrappleEndReason?,
 	FloatLeft: number, -- seconds left of the post-release reduced gravity (0 = none)
 	Gravity: number, -- Workspace.Gravity
+	-- Input diagnostics (Build 02 repair: sprint not working)
+	SprintHeld: boolean, -- InputController's Sprint action is down
+	ShiftDown: boolean, -- UserInputService sees LeftShift down (raw key)
+	MoveInput: number, -- WASD magnitude from the PlayerModule controls (0..1)
+	HasControls: boolean, -- PlayerModule controls were found
+	WalkSpeed: number, -- current Humanoid.WalkSpeed
+	HasCharacter: boolean, -- movement is set up on the current character
+	StepError: string?, -- last error thrown by the movement step (nil = none)
 }
 
 -- Registered by MovementService on the server: parts in this group do not collide with Default.
@@ -110,6 +120,7 @@ local grappleNet: RemoteEvent? = nil
 local stateNet: RemoteEvent? = nil
 
 local ctx: CharCtx? = nil
+local lastStepError: string? = nil -- shown in the Studio debug overlay
 
 -- Held actions
 local sprintHeld = false
@@ -289,8 +300,27 @@ local function cameraInput(): Vector3
 	return dir
 end
 
+-- Sprint is held. Also reads the Sprint keys directly: if InputController ever misses the press (for
+-- example a processed or dropped InputBegan), holding the key still sprints. A focused TextBox blocks it.
+local function isSprinting(): boolean
+	if sprintHeld then
+		return true
+	end
+	if UserInputService:GetFocusedTextBox() then
+		return false
+	end
+	for _, binding in Controls.Sprint do
+		if typeof(binding) == "EnumItem" and binding.EnumType == Enum.KeyCode then
+			if UserInputService:IsKeyDown(binding :: Enum.KeyCode) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function baseSpeed(input: Vector3): number
-	if sprintHeld and input.Magnitude > 0.1 then
+	if isSprinting() and input.Magnitude > 0.1 then
 		return Movement.SprintSpeed
 	end
 	return Movement.WalkSpeed
@@ -1427,6 +1457,13 @@ function MovementController.GetDebugInfo(): DebugInfo
 		LastEndReason = lastEndReason,
 		FloatLeft = if ctx then math.max(floatEndsAt - now, 0) else 0,
 		Gravity = Workspace.Gravity,
+		SprintHeld = sprintHeld,
+		ShiftDown = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift),
+		MoveInput = getMoveVector().Magnitude,
+		HasControls = controls ~= nil,
+		WalkSpeed = if ctx then ctx.humanoid.WalkSpeed else 0,
+		HasCharacter = ctx ~= nil,
+		StepError = lastStepError,
 	}
 end
 
@@ -1484,7 +1521,16 @@ function MovementController.Start()
 		end
 	end)
 
-	RunService:BindToRenderStep(RENDER_STEP_NAME, Enum.RenderPriority.Input.Value + 1, step)
+	RunService:BindToRenderStep(RENDER_STEP_NAME, Enum.RenderPriority.Input.Value + 1, function(dt: number)
+		local ok, err = pcall(step, dt)
+		if not ok then
+			local message = tostring(err)
+			if message ~= lastStepError then
+				warn(`[Karton] MovementController step error: {message}`)
+			end
+			lastStepError = message
+		end
+	end)
 
 	player.CharacterAdded:Connect(setupCharacter)
 	if player.Character then
