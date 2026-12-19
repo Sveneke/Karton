@@ -19,8 +19,12 @@ Target: playable release by **Sunday, December 20, 2026**.
 - Falling is very fast and gravity feels too strong, so the grapple-release kill is hard to pull off.
 - Sven calls these details; the core loop works.
 
+## Build 02 open questions for Sven
+- [ ] Uniform Karton body for everyone, or keep players' own avatar clothes and accessories (`CharacterLook.UseAvatarLook`)
+- [ ] Shot sound: needs an authorized gunshot sound (currently silent)
+
 ## Next builds (see KARTON-BUILDS.md)
-- [ ] Build 02: movement feel, lanky rig, Studio-only movement debug overlay
+- [ ] Build 02: code done, needs Sven's Studio playtest (README "Build 02 playtest")
 - [ ] Build 03: TDM alongside FFA, ally/opponent views
 - [ ] Build 04: events and route-changing destruction
 - [ ] Build 05: explosive, magic and sci-fi weapons

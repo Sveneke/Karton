@@ -26,6 +26,21 @@ is untested.
 | Solo Practice with orange target, auto switch to Free For All at 2+ players, quick respawn, fast round reset | `MatchService`, `PracticeTargetService`, `GameModeService` | Unit-tested round rules, untested in-game |
 | Itemized payout, practice money separate from competitive | `EconomyService`, `Rules/RewardRules` | Grapple bonus confirmed solo by Sven |
 
+## Build 02: Make movement feel like Karton (all untested in-game)
+
+| Feature | Where | Status |
+| --- | --- | --- |
+| Gravity 140 (set once by the server), same jump and wall-jump heights, 75 studs/s terminal fall | `Config/Movement`, `MovementService`, `MovementController` | Offline sim at 10-60 FPS, untested in-game |
+| 0.6 s reduced-gravity float after a real grapple release (pull >= 0.2 s) | `MovementController` | Offline sim, untested in-game |
+| Jump buffer and coyote time, low-FPS-safe slide buffer, grapple arrival without overshoot | `MovementController` | Offline sim, untested in-game |
+| Studio-only overlay (F3), simulated frame cap (F4), run log (F6) | `MovementDebugController` | Untested in-game |
+| Thin, tall body for everyone (uniform look) | `Config/CharacterLook`, `MatchService` | Untested in-game |
+| Procedural poses for every character: sprint, slide, air, wallrun, grapple reach, landing, aim, recoil, reload | `CharacterPoseController` | Mock-tested math, untested in-game |
+| Third-person rifle held in both hands; reload replicated to others | `EquipmentService`, `WeaponService` | Untested in-game |
+| Camera ceiling guard under the slide beam, landing dip, adjustable roll, frame-rate independent sway | `CameraController`, `ViewmodelController` | Untested in-game |
+| Placeholder sounds (stock client sounds; shot is silent until an authorized sound exists) | `AudioController` | Untested in-game |
+| Animated itemized reward card | `HudController` | Untested in-game |
+
 ## From the skeleton
 
 | Feature | Status |

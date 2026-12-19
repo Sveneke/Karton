@@ -10,6 +10,9 @@
 	  - PrimaryPart "Grip" (the pistol grip).
 	  - Attachment "Muzzle" (barrel tip, LookVector = firing direction) and Attachment "Grip"
 	    (right-hand hold point, oriented with the rifle: -Z forward, +Y up) on the Grip part.
+	  - Attachment "Support" (left-hand hold under the handguard) and Attachment "MagWell" (where the
+	    left hand grabs the magazine while reloading), also on the Grip part. Used by
+	    client/Controllers/CharacterPoseController for the third-person arm IK.
 	  - Every part unanchored, welded to Grip with WeldConstraints, and Cosmetic: Massless,
 	    CanCollide/CanQuery/CanTouch false, CastShadow false, tagged Tags.Cosmetic.
 
@@ -26,7 +29,10 @@ local WeaponTuning = require(Shared.Config.WeaponTuning)
 
 local Tags = TagsModule.Tags
 
-local RifleModel = {}
+local RifleModel = {
+	SupportAttachmentName = "Support",
+	MagWellAttachmentName = "MagWell",
+}
 
 -- Palette (team-neutral so team tint never reads on the weapon). TEMP look values.
 RifleModel.Colors = {
@@ -140,6 +146,16 @@ function RifleModel.Build(scale: number?): Model
 	muzzleAtt.Name = WeaponTuning.MuzzleAttachmentName
 	muzzleAtt.CFrame = grip.CFrame:ToObjectSpace(CFrame.new(0, 0.5 * s, -1.95 * s))
 	muzzleAtt.Parent = grip
+
+	local supportAtt = Instance.new("Attachment")
+	supportAtt.Name = RifleModel.SupportAttachmentName
+	supportAtt.CFrame = grip.CFrame:ToObjectSpace(CFrame.new(0, 0.18 * s, -0.75 * s))
+	supportAtt.Parent = grip
+
+	local magAtt = Instance.new("Attachment")
+	magAtt.Name = RifleModel.MagWellAttachmentName
+	magAtt.CFrame = grip.CFrame:ToObjectSpace(CFrame.new(0, -0.2 * s, -0.7 * s))
+	magAtt.Parent = grip
 
 	for _, child in model:GetChildren() do
 		if child:IsA("BasePart") and child ~= grip then

@@ -35,6 +35,7 @@ local EliminationLedger = require(Shared.Rules.EliminationLedger)
 local LifeIds = require(script.Parent.Parent.Lib.LifeIds)
 
 local Tags = TagsModule.Tags
+local Attributes = TagsModule.Attributes
 
 -- Build 01 fallback: until MatchService calls Equip on spawn, equip this on CharacterAdded.
 local FALLBACK_WEAPON = "Rifle"
@@ -89,6 +90,10 @@ local function sendState(player: Player)
 	local remaining = 0
 	if state and state.reloadingUntil then
 		remaining = math.max(0, state.reloadingUntil - os.clock())
+	end
+	local character = player.Character
+	if character then
+		character:SetAttribute(Attributes.Reloading, state ~= nil and state.reloadingUntil ~= nil)
 	end
 	stateEvent:FireClient(player, {
 		WeaponId = if state then state.weaponId else "",
@@ -493,6 +498,7 @@ local function onFire(player: Player, weaponId: unknown, origin: unknown, direct
 	if state.reloadingUntil then
 		if now >= state.reloadingUntil - WeaponTuning.ReloadGrace then
 			finishReload(state)
+			sendState(player) -- also clears the replicated Reloading attribute
 		else
 			return reject(player, "reloading")
 		end

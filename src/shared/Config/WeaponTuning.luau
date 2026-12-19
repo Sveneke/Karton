@@ -61,7 +61,7 @@ local DEFAULT: Tuning = {
 	FlashColor = Color3.fromRGB(255, 190, 90),
 	FlashLifetime = 0.04,
 	CameraMuzzleOffset = Vector3.new(0.6, 0.5, 1.4),
-	ServerMuzzleOffset = Vector3.new(0.9, 0.4, 1.6),
+	ServerMuzzleOffset = Vector3.new(0.3, 0.55, 1.75), -- Build 02: matches the shouldered third-person rifle
 	CadenceBurst = 3,
 	CadenceSlack = 1.1,
 }

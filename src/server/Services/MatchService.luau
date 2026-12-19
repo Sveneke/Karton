@@ -32,6 +32,7 @@ local Net = require(Shared.Net)
 local Signal = require(Shared.Util.Signal)
 local Types = require(Shared.Types)
 local MatchConfig = require(Shared.Config.Match)
+local CharacterLook = require(Shared.Config.CharacterLook)
 local RoundScores = require(Shared.Rules.RoundScores)
 local RoundRules = require(Shared.Rules.RoundRules)
 local LifeIds = require(script.Parent.Parent.Lib.LifeIds)
@@ -59,6 +60,7 @@ local loading: { [Player]: boolean } = {} -- a LoadCharacter is in flight
 local respawnToken: { [Player]: number } = {} -- bump to cancel a pending respawn timer
 local liveCharacter: { [Player]: Model } = {} -- the character this service set up and still tracks
 local reservedPads: { [BasePart]: number } = {} -- pad -> os.clock() when last used
+local lookCache: { [Player]: HumanoidDescription } = {} -- Build 02 lanky body, built once per player
 local started = false
 
 local phaseEndsAt = 0 -- server time; 0 = no countdown
@@ -255,7 +257,22 @@ local function spawnNow(player: Player)
 	loading[player] = true
 	liveCharacter[player] = nil -- the old character (if any) no longer schedules respawns
 	local ok, err = pcall(function()
-		player:LoadCharacter()
+		local desc = lookCache[player]
+		if not desc then
+			local base: HumanoidDescription? = nil
+			if CharacterLook.UseAvatarLook and player.UserId > 0 then
+				local okBase, result = pcall(function()
+					return Players:GetHumanoidDescriptionFromUserId(player.UserId)
+				end)
+				base = if okBase then result else nil
+			end
+			desc = CharacterLook.Describe(base)
+			lookCache[player] = desc
+		end
+		if player.Parent ~= Players then
+			return
+		end
+		player:LoadCharacterWithHumanoidDescription((desc :: HumanoidDescription):Clone())
 	end)
 	loading[player] = nil
 	if not ok then
@@ -408,6 +425,7 @@ local function onPlayerRemoving(player: Player)
 	loading[player] = nil
 	respawnToken[player] = nil -- pending timers see a mismatched token and do nothing
 	liveCharacter[player] = nil
+	lookCache[player] = nil
 	if scores.kills[player.UserId] ~= nil then
 		RoundScores.Remove(scores, player.UserId)
 		if started then

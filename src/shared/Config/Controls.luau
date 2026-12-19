@@ -16,6 +16,10 @@ local Controls: { [string]: { Binding } } = {
 	Grapple = { Enum.KeyCode.Q, Enum.UserInputType.MouseButton2 }, -- hold to pull, release to detach
 	Fire = { Enum.UserInputType.MouseButton1 }, -- hold for automatic fire
 	Reload = { Enum.KeyCode.R },
+	-- Studio-only debug (MovementDebugController ignores these outside Studio). Build 02.
+	DebugOverlay = { Enum.KeyCode.F3 }, -- toggle the movement debug overlay
+	DebugFrameCap = { Enum.KeyCode.F4 }, -- cycle a simulated low frame rate: off / 30 / 15 / 10 FPS
+	DebugRunReset = { Enum.KeyCode.F6 }, -- clear the overlay's run log
 }
 
 return Controls

@@ -17,9 +17,11 @@
 	  ViewmodelController.GetMuzzleWorldPosition(): Vector3?  -- rifle Muzzle attachment, nil when hidden
 	  ViewmodelController.IsActive(): boolean                 -- viewmodel shown (first person, alive)
 
-	Reads: MovementController.State / Grapple / GetSpeed(), WeaponController.Fired / Reloading,
-	CameraController.GetCameraCFrame() when available. Bound once to RenderStep "KartonViewmodel"
-	at Camera + 1. Hidden on death, rebuilt on CharacterAdded.
+	Reads: MovementController.State / Grapple / GetSpeed() / Landed (when present), WeaponController.Fired /
+	Reloading, CameraController.GetCameraCFrame() when available. Every smoothing is time based
+	(exp(-dt / tau) or per-second rates), so it looks the same at 10 and 60 FPS. Kick, bob, sway and the
+	landing dip only move the viewmodel, never the camera or the aim.
+	Bound once to RenderStep "KartonViewmodel" at Camera + 2 (after the camera's Post step). Hidden on death, rebuilt on CharacterAdded.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -56,8 +58,8 @@ local TUNING = {
 	FirstPersonMaxDistance = 1.5, -- camera within this of the head counts as first person
 	BobAmount = 0.03,
 	BobFrequency = 9, -- radians per second at walk speed
-	SwayAmount = 0.6,
-	SwayMax = 0.08,
+	SwayAmount = 0.01, -- TEMP studs of trail per radian/second of camera turn (frame-rate independent)
+	SwayMax = 0.08, -- studs; keeps the rifle out of the screen center on fast flicks
 	SwaySmoothing = 0.08, -- seconds
 	PoseSmoothing = 0.1, -- seconds
 	RecoilBack = 0.07,
@@ -65,7 +67,10 @@ local TUNING = {
 	RecoilMax = 2,
 	RecoilRecovery = 16, -- per second (exponential)
 	ReloadSmoothing = 0.12,
-	LandDip = 0.06,
+	LandDip = 0.06, -- studs at a full landing (TEMP)
+	LandMinSpeed = 15, -- TEMP downward studs/s for any dip (MovementController.Landed)
+	LandFullSpeed = 80, -- TEMP downward studs/s for the full dip
+	LandRecovery = 6, -- per second (linear, so it is the same at any frame rate)
 	FoldTime = 0.18,
 	CableColor = Color3.fromRGB(255, 226, 120),
 }
@@ -119,6 +124,7 @@ local recoil = 0
 local reload = 0
 local land = 0
 local lastState = "Ground"
+local hasLanded = false -- MovementController.Landed drives the dip (else: state-change fallback)
 local deploy = 0
 local cableOut = 0
 local lastPoint: Vector3? = nil
@@ -352,11 +358,12 @@ local function step(dt: number)
 	-- Movement inputs
 	local state: string = if MovementController then MovementController.State else "Ground"
 	local speed: number = if MovementController then MovementController.GetSpeed() else 0
-	if lastState == "Air" and (state == "Ground" or state == "Sprint" or state == "Slide") then
+	local onGround = state == "Ground" or state == "Sprint" or state == "Slide"
+	if not hasLanded and lastState == "Air" and onGround then
 		land = 1
 	end
 	lastState = state
-	land = math.max(0, land - dt * 6)
+	land = math.max(0, land - dt * TUNING.LandRecovery)
 
 	-- Bob (only with feet on something)
 	local grounded = state == "Ground" or state == "Sprint" or state == "WallRun"
@@ -367,11 +374,12 @@ local function step(dt: number)
 	local bobAmp = if grounded then TUNING.BobAmount * speedAlpha else 0
 	local bob = Vector3.new(math.sin(bobPhase) * bobAmp, -math.abs(math.cos(bobPhase)) * bobAmp, 0)
 
-	-- Sway: the viewmodel trails camera rotation a little.
+	-- Sway: the viewmodel trails camera rotation a little. Uses the turn RATE (per second), so a
+	-- 10 FPS frame with a big look delta sways as much as six 60 FPS frames, not six times more.
 	local look = camCF.LookVector
 	local swayTarget = Vector2.zero
-	if lastLook then
-		local d = camCF:VectorToObjectSpace(lastLook)
+	if lastLook and dt > 1e-4 then
+		local d = camCF:VectorToObjectSpace(lastLook) / dt
 		swayTarget = Vector2.new(
 			math.clamp(d.X * TUNING.SwayAmount, -TUNING.SwayMax, TUNING.SwayMax),
 			math.clamp(d.Y * TUNING.SwayAmount, -TUNING.SwayMax, TUNING.SwayMax)
@@ -496,6 +504,17 @@ function ViewmodelController.Start()
 	if WeaponController and WeaponController.Fired then
 		WeaponController.Fired:Connect(function()
 			recoil = math.min(recoil + 1, TUNING.RecoilMax)
+		end)
+	end
+	if MovementController and MovementController.Landed then
+		hasLanded = true
+		MovementController.Landed:Connect(function(downSpeed: number?)
+			if type(downSpeed) ~= "number" then
+				return
+			end
+			local span = math.max(1, TUNING.LandFullSpeed - TUNING.LandMinSpeed)
+			local t = math.clamp((downSpeed - TUNING.LandMinSpeed) / span, 0, 1)
+			land = math.max(land, t)
 		end)
 	end
 	RunService:BindToRenderStep(RENDER_STEP, Enum.RenderPriority.Camera.Value + 2, function(dt: number)
