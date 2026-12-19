@@ -1,0 +1,5 @@
+std = "roblox"
+
+[lints]
+# Systems are stubbed out during early development; unused args are expected.
+unused_variable = "warn"

@@ -1,0 +1,34 @@
+{
+  "name": "Karton",
+  "servePlaceIds": [
+    136107022757009
+  ],
+  "placeId": 136107022757009,
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Shared": {
+        "$path": "src/shared"
+      }
+    },
+    "ServerScriptService": {
+      "Server": {
+        "$path": "src/server"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Client": {
+          "$path": "src/client"
+        }
+      },
+      "$properties": {
+        "CharacterWalkSpeed": 20,
+        "CharacterJumpPower": 50
+      }
+    },
+    "Teams": {
+      "$className": "Teams"
+    }
+  }
+}

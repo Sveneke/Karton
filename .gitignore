@@ -1,0 +1,21 @@
+# Build outputs
+*.rbxl
+*.rbxlx
+*.rbxm
+*.rbxmx
+!assets/**/*.rbxm
+!assets/**/*.rbxmx
+*.rbxl.lock
+*.rbxlx.lock
+
+# Generated
+sourcemap.json
+roblox.yml
+roblox.d.luau
+Packages/
+ServerPackages/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,6 @@
+# Toolchain pinned for everyone working on Karton.
+# Install with: rokit install
+[tools]
+rojo = "rojo-rbx/rojo@7.8.1"
+selene = "Kampfkarren/selene@0.33.0"
+stylua = "JohnnyMorganz/StyLua@2.7.0"
