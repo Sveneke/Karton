@@ -7,15 +7,15 @@
 	scaled. Nothing cosmetic changes the hit area.
 
 	EVERY VALUE IS TEMP (Build 02). Not a design decision.
-	UseAvatarLook = false gives everyone the same plain body so team tint reads clearly (open question
-	for Sven: keep players' own avatar clothes and accessories or not).
+	UseAvatarLook = false gives everyone the same plain body so team tint reads clearly. Sven decided
+	(2026-12-19): same Karton body for everyone for now; player customization comes later.
 
 	Movement depends on the resulting height: Config/Movement Slide.StandClearance and the arena's low
 	beam (3.0 studs) assume a character no taller than about 5.6 studs standing.
 ]]
 
 local CharacterLook = {
-	UseAvatarLook = false, -- TEMP open question: false = uniform plain Karton body
+	UseAvatarLook = false, -- Sven's decision for now: uniform Karton body (customization later)
 	Scales = {
 		-- Estimated standing height with these values: about 5.3-5.5 studs (R15 blocky base ~5.2 at
 		-- scale 1; BodyType adds a few percent). Must stay <= ~5.6 (Slide, 3.0-stud low beam).

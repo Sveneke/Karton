@@ -91,6 +91,7 @@ See comments in `src/shared/Net.luau` for argument shapes. Highlights:
 - Trickshot bonus = server-validated grapple release credited by `GrappleCredit` (attached at least
   `GrappleMinAttachTime`, within `GrappleReleaseWindow`, not landed, not dead) AND the server sees the
   shooter airborne at the kill.
+- Decided (Sven, 2026-12-19): one release pays the bonus on every airborne kill inside the window, not once.
 - Headshot bonus is separate and stacks.
 - Practice kills pay practice money and never change competitive scores.
 

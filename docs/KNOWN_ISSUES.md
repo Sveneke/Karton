@@ -6,7 +6,6 @@
 - Wallrunning with the wall on your RIGHT: the server's head-to-muzzle check can hit the wall and eat the shot. The practice route keeps the wall on the left.
 - Build 02 lowers the camera under the slide beam. Not yet confirmed in Studio. The server still fires from the Head, so a shot just before the beam might hit the beam face (needs a Studio check).
 - R15 is assumed. On R6 avatars the slide does not lower the body.
-- A single grapple release can pay the bonus on more than one kill while you stay airborne inside the 3 s window. Open design question.
 - The mouse cursor is hidden for the whole session (future menus need to turn it back on).
 - Movement registers collision group "KartonLowStance" for sliding; may move to a central place later.
 - Character tint colors the default Roblox body parts only; accessories and clothing keep their colors.
