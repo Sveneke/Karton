@@ -12,7 +12,7 @@ Target: playable release by **Sunday, December 20, 2026**.
 ## Build 01 follow-ups
 - [x] Solo F5 playtest (Sven, 2026-12-19): rifle, kills and the grapple-release bonus work
 - [ ] Two-client Server & Clients playtest
-- [ ] Decide: can one grapple release pay the bonus on several airborne kills?
+- [x] Decided (Sven, 2026-12-19): one grapple release pays the bonus on every airborne kill inside its window, not once.
 
 ## Build 02 input: Sven's Build 01 playtest notes (2026-12-19)
 - Low frame rate during play (measure first: which scene, FPS, MicroProfiler).
@@ -20,7 +20,8 @@ Target: playable release by **Sunday, December 20, 2026**.
 - Sven calls these details; the core loop works.
 
 ## Build 02 open questions for Sven
-- [ ] Uniform Karton body for everyone, or keep players' own avatar clothes and accessories (`CharacterLook.UseAvatarLook`)
+- [x] Decided (Sven, 2026-12-19): everyone uses the same Karton body for now (`CharacterLook.UseAvatarLook = false`).
+- [ ] Later: let players customize their Karton body (cosmetics)
 - [ ] Shot sound: needs an authorized gunshot sound (currently silent)
 
 ## Next builds (see KARTON-BUILDS.md)
