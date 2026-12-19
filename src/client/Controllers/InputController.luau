@@ -10,7 +10,8 @@
 	  InputController.IsDown(action) -> boolean
 
 	- Bound once at Start; never rebinds on respawn.
-	- Input already consumed by chat, menus or a focused TextBox does not start an action.
+	- Input already consumed by chat, menus or a focused TextBox does not start an action
+	  (except Jump, see PASS_THROUGH_PROCESSED; a focused TextBox blocks everything).
 	- An action ends when its last held input is released, even if that release was "processed",
 	  and every held action ends when the window loses focus, so nothing gets stuck down.
 ]]
@@ -27,6 +28,11 @@ local InputController = {
 	ActionBegan = Signal.new() :: Signal.Signal<string>,
 	ActionEnded = Signal.new() :: Signal.Signal<string>,
 }
+
+-- Actions that still start when the input was "processed". Roblox's default control script binds
+-- Space through ContextActionService, which marks it processed, so Jump must pass through.
+-- A focused TextBox (chat) still blocks everything.
+local PASS_THROUGH_PROCESSED: { [string]: boolean } = { Jump = true }
 
 -- binding -> list of actions using it
 local byBinding: { [any]: { string } } = {}
@@ -49,12 +55,15 @@ function InputController.IsDown(action: string): boolean
 	return isDown(action)
 end
 
-local function press(binding: any)
+local function press(binding: any, processed: boolean)
 	local actions = byBinding[binding]
 	if not actions then
 		return
 	end
 	for _, action in actions do
+		if processed and not PASS_THROUGH_PROCESSED[action] then
+			continue
+		end
 		local wasDown = isDown(action)
 		held[action][binding] = true
 		if not wasDown then
@@ -100,10 +109,10 @@ end
 
 function InputController.Start()
 	UserInputService.InputBegan:Connect(function(input, processed)
-		if processed or UserInputService:GetFocusedTextBox() then
+		if UserInputService:GetFocusedTextBox() then
 			return
 		end
-		press(bindingOf(input))
+		press(bindingOf(input), processed)
 	end)
 	UserInputService.InputEnded:Connect(function(input)
 		release(bindingOf(input))
