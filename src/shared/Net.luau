@@ -16,21 +16,26 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local EVENTS = {
-	-- Weapons
-	"FireWeapon", -- client -> server: shot request (origin, direction, weapon id, client time)
-	"HitConfirmed", -- server -> client: hitmarker / kill feedback
-	-- Movement
-	"MovementState", -- client -> server: sprint/slide/wallrun/grapple state for replication & anti-cheat
-	"GrappleRequest", -- client -> server
-	-- Match flow
-	"MatchState", -- server -> clients: phase changes, timers, scores
+	-- Weapons (owner: karton-combat)
+	"FireWeapon", -- client -> server: (weaponId, origin: Vector3, direction: Vector3, shotId: number)
+	"ReloadWeapon", -- client -> server: (weaponId)
+	"WeaponState", -- server -> owner: { WeaponId, Ammo, MagazineSize, Reloading } authoritative correction
+	"HitConfirmed", -- server -> shooter: { Damage, Headshot, Kill, Target: "Player" | "Practice" | "Destructible" }
+	"ShotReplicate", -- server -> other clients: (shooter: Player, origin: Vector3, hitPoint: Vector3)
+	-- Movement (owner: karton-movement)
+	"MovementState", -- client -> server: (state: Types.MoveState), throttled, cosmetic replication only
+	"GrappleState", -- client -> server: (report: Types.GrappleReport, anchor: BasePart?, point: Vector3?)
+	"GrappleRequest", -- reserved (skeleton), unused in Build 01
+	-- Match flow (owner: karton-match)
+	"MatchState", -- server -> clients: (phase: Types.MatchPhase, extra: { Duration, Mode, Round, Scores })
+	"EliminationFeed", -- server -> clients: { Killer: string, Victim: string, Headshot, Title }
 	"MatchEvent", -- server -> clients: random mid-match event started/ended
-	-- Ultimates (Seven Cardinal Sins)
+	-- Ultimates (Seven Cardinal Sins), later builds
 	"SelectUltimate", -- client -> server
 	"ActivateUltimate", -- client -> server
 	"UltimateState", -- server -> clients: shared countdown + activations
-	-- Economy / trickshots
-	"RewardPopup", -- server -> client: money, multiplier, trickshot name
+	-- Economy / trickshots (owner: karton-match)
+	"RewardPopup", -- server -> killer: Types.RewardSummary, exactly once per elimination
 }
 
 local FUNCTIONS = {
