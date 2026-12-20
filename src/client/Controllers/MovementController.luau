@@ -3,29 +3,35 @@
 	MovementController (owner: karton-movement)
 
 	First-person PC traversal on the local, client-owned character: sprint, slide (with standing
-	clearance), jump (with a short jump buffer and coyote time), wallrun, wall jump and the shoulder
-	grapple. Tuning: Shared.Config.Movement (TEMP).
+	clearance), jump (jump buffer, coyote time), wallrun, wall jump and the shoulder grapple.
+	Tuning: Shared.Config.Movement (TEMP). Math: Shared.Rules.MovementMath (pure, Lune-tested).
 
-	One mover at a time:
-	  - Ground, sprint, slide, air and wallrun: the Humanoid is the only horizontal mover. We set
-	    WalkSpeed to the carried speed and, while carrying momentum, override Humanoid:Move after the
-	    default ControlModule each frame.
-	  - Vertical: one upward VectorForce ("vertical assist") is the only vertical helper. It gives the
-	    partial anti-gravity of a wallrun or of the post-release float, plus a smooth drag that caps the fall
-	    speed (Config Fall.TerminalSpeed). It is a physics force applied on every physics substep, never a
-	    per-frame velocity clamp, so it behaves the same at 10 and 60 FPS. Off while grounded or attached.
-	  - Grapple pull: Humanoid goes to the Physics state (its controller is off) and one LinearVelocity
-	    with an acceleration-limited MaxForce pulls the root; an AlignOrientation keeps it upright, facing
-	    the camera yaw. The camera is never locked.
-	  Speed changes are rates times dt (dt capped at Movement.MaxStepDt) or physics constraints, never
-	  per-frame factors. Timers use os.clock(). Input windows (jump / slide buffer) add the frame's dt
-	  because a landing is only seen on the next frame.
+	Build 02 overhaul. One owner per axis, nothing fights:
+	  - Ground: our own spherecast under the root (MovementMath ground filter: landing at once, leaving after
+	    Ground.UngroundedGrace unless a jump or a fast rise). The HipHeight drop of a slide, a step or a bump
+	    never counts as leaving the ground. Humanoid.FloorMaterial / state are not used.
+	  - Horizontal (ground, sprint, slide, crouch, air, wallrun): ONE planar LinearVelocity ("mover") with a
+	    force limit of mass * Mover.MaxAccel follows a velocity model integrated with fixed substeps
+	    (MovementMath.StepPlanar / StepSlide). The mover target is the model half a frame ahead, so the
+	    piecewise target matches the model at any frame rate. If the root is further behind the target than
+	    the force limit explains, something blocked it and the model adopts the real velocity
+	    (MovementMath.Reconcile): speed is lost to walls, never to frame timing.
+	    The Humanoid gets a matching WalkSpeed + Move each frame only so it agrees (no braking against the
+	    mover) and the default Animate script plays run animations. Gameplay speed never comes from it.
+	  - Vertical: physics gravity plus one upward VectorForce ("vertical assist") for the wallrun
+	    anti-gravity, the post-release float and the smooth fall drag (terminal speed). Jumps set Y velocity.
+	  - Grapple pull: the mover and assist are off; Humanoid goes to Physics and one acceleration-limited
+	    LinearVelocity pulls the root; an AlignOrientation keeps it upright facing the camera yaw.
+	Rates are per second times dt (dt capped at Movement.MaxStepDt) or physics constraints. Timers use
+	os.clock(). Input windows (jump / slide buffer) add the frame's dt because a landing is only seen on
+	the next frame.
 
 	Gravity: MovementService (server) owns Workspace.Gravity. Jump and wall-jump speeds are derived from it
 	and the configured heights, and re-derived when it changes.
 
-	Input: InputController actions only (Sprint, Slide, Jump, Grapple), bound once in Start. WASD is read
-	from the default PlayerModule ControlModule. Per-character state resets on CharacterAdded / Died.
+	Input: InputController actions only (Sprint, Slide, Jump, Grapple), bound once in Start. WASD comes from
+	the PlayerModule ControlModule, or the WASD/arrow keys read directly when the controls are unavailable.
+	Per-character state, constraints and connections are removed on CharacterAdded / Died / removal.
 
 	Network: GrappleState("Attach", anchor, point) on attach, GrappleState("Release") exactly once when an
 	attached pull ends for any reason. MovementState(state) on change, at most 1 per StateSendInterval.
@@ -45,6 +51,7 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Movement = require(Shared.Config.Movement)
 local Controls = require(Shared.Config.Controls)
+local MovementMath = require(Shared.Rules.MovementMath)
 local Net = require(Shared.Net)
 local Signal = require(Shared.Util.Signal)
 local Types = require(Shared.Types)
@@ -75,6 +82,13 @@ export type DebugInfo = {
 	WalkSpeed: number, -- current Humanoid.WalkSpeed
 	HasCharacter: boolean, -- movement is set up on the current character
 	StepError: string?, -- last error thrown by the movement step (nil = none)
+	-- Build 02 overhaul
+	Grounded: boolean, -- own ground check (filtered)
+	RawGrounded: boolean, -- this frame's floor contact before the ungrounded grace
+	GroundGap: number?, -- feet height above the floor contact (nil = no floor in reach)
+	TargetSpeed: number, -- the horizontal mover's target speed (0 while off)
+	MoverActive: boolean, -- the horizontal mover is driving the root
+	Bumped: boolean, -- the last frame adopted the real velocity after a collision
 }
 
 -- Registered by MovementService on the server: parts in this group do not collide with Default.
@@ -105,7 +119,8 @@ type CharCtx = {
 	root: BasePart,
 	conns: { RBXScriptConnection },
 	attachment: Attachment,
-	pull: LinearVelocity,
+	mover: LinearVelocity, -- the one horizontal mover (planar)
+	pull: LinearVelocity, -- grapple pull (only while attached)
 	align: AlignOrientation,
 	lift: VectorForce, -- the one vertical assist force (wallrun, release float, fall drag)
 	defaultHipHeight: number,
@@ -126,10 +141,23 @@ local lastStepError: string? = nil -- shown in the Studio debug overlay
 local sprintHeld = false
 local grappleHeld = false
 
--- Momentum
-local carriedSpeed = 0
-local heading = Vector3.zero -- horizontal unit vector (or zero)
-local momentumSetAt = 0
+-- Horizontal model (the one mover)
+local vel = Vector3.zero -- model horizontal velocity (Y = 0)
+local moverActive = false
+local moverTarget = Vector3.zero -- what the mover drives toward (Y = 0)
+local prevActual = Vector3.zero -- real horizontal velocity when the target was set
+local frameActual = Vector3.zero -- real horizontal velocity this frame (or what we wrote into the root)
+local bumped = false
+local modelTime = -math.huge -- os.clock() up to which `vel` is integrated (steps and velocity writes)
+
+-- Ground
+local groundFilter = MovementMath.NewGroundFilter()
+local grounded = true
+local rawGrounded = true
+local groundGap: number? = nil
+local groundNormal = Vector3.yAxis
+local hipDropUntil = 0 -- the tolerance includes the HipHeight drop until this time
+local hipDrop = 0
 local wasGrounded = true
 
 -- Jump buffer / coyote time
@@ -180,7 +208,7 @@ local lastStateSentAt = -math.huge
 -- Raycast filters
 local excludeParams = RaycastParams.new()
 excludeParams.FilterType = Enum.RaycastFilterType.Exclude
-local solidParams = RaycastParams.new() -- same filter, respects CanCollide (standing clearance, floor)
+local solidParams = RaycastParams.new() -- same filter, respects CanCollide (ground, standing clearance)
 solidParams.FilterType = Enum.RaycastFilterType.Exclude
 solidParams.RespectCanCollide = true
 local paramsRefreshedAt = -math.huge
@@ -205,25 +233,6 @@ local function unitOr(v: Vector3, fallback: Vector3): Vector3
 		return v.Unit
 	end
 	return fallback
-end
-
--- Rotate horizontal unit vector `from` toward `to` by at most maxAngle radians around Y.
-local function turnToward(from: Vector3, to: Vector3, maxAngle: number): Vector3
-	if from.Magnitude < 1e-3 then
-		return to
-	end
-	local angle = math.acos(math.clamp(from:Dot(to), -1, 1))
-	if angle <= maxAngle then
-		return to
-	end
-	local sign = if from:Cross(to).Y >= 0 then 1 else -1
-	return unitOr(CFrame.fromAxisAngle(Vector3.yAxis, sign * maxAngle):VectorToWorldSpace(from), to)
-end
-
--- Grace before "moving much slower than carried speed" counts as a bump. Covers at least a few frames
--- so a low frame rate cannot cut speed off a single stale sample.
-local function bumpGrace(dt: number): number
-	return math.max(Movement.Momentum.BumpGrace, 2.5 * dt)
 end
 
 local function jumpSpeed(): number
@@ -257,9 +266,7 @@ local function refreshParams(force: boolean)
 end
 
 -- WASD as the ControlModule's local move vector (X right, Z back). If the PlayerModule controls are
--- missing (Sven's Build 02 playtest: "controls no", so sprint, slide and steering never saw WASD), the
--- same vector is rebuilt from Humanoid.MoveDirection, which the default controls set every frame
--- before this step runs.
+-- missing (Sven's Build 02 playtest: "controls no"), the same vector is built from the keys.
 local function getMoveVector(): Vector3
 	if controls then
 		local ok, v = pcall(function()
@@ -269,23 +276,22 @@ local function getMoveVector(): Vector3
 			return v
 		end
 	end
-	local c = ctx
-	local camera = Workspace.CurrentCamera
-	if not c or not camera then
+	-- No ControlModule: read the movement keys directly. (Humanoid.MoveDirection is not safe here: this
+	-- controller calls Humanoid:Move itself every frame, so reading it back could feed our own output
+	-- in as input and keep the character running after the keys are released.)
+	if UserInputService:GetFocusedTextBox() then
 		return Vector3.zero
 	end
-	local dir = c.humanoid.MoveDirection
-	if dir.Magnitude < 0.05 then
-		return Vector3.zero
+	local function down(a: Enum.KeyCode, b: Enum.KeyCode): number
+		return if UserInputService:IsKeyDown(a) or UserInputService:IsKeyDown(b) then 1 else 0
 	end
-	local look = camera.CFrame.LookVector
-	local flatLook = Vector3.new(look.X, 0, look.Z)
-	if flatLook.Magnitude < 1e-3 then
-		return Vector3.zero
+	local x = down(Enum.KeyCode.D, Enum.KeyCode.Right) - down(Enum.KeyCode.A, Enum.KeyCode.Left)
+	local z = down(Enum.KeyCode.S, Enum.KeyCode.Down) - down(Enum.KeyCode.W, Enum.KeyCode.Up)
+	local v = Vector3.new(x, 0, z)
+	if v.Magnitude > 1 then
+		v = v.Unit
 	end
-	flatLook = flatLook.Unit
-	local right = flatLook:Cross(Vector3.yAxis)
-	return Vector3.new(dir:Dot(right), 0, -dir:Dot(flatLook))
+	return v
 end
 
 -- WASD as a horizontal world direction relative to the camera yaw (magnitude 0..1).
@@ -339,13 +345,6 @@ local function isSprinting(): boolean
 	return false
 end
 
-local function baseSpeed(input: Vector3): number
-	if isSprinting() and input.Magnitude > 0.1 then
-		return Movement.SprintSpeed
-	end
-	return Movement.WalkSpeed
-end
-
 local function setState(newState: MoveState)
 	local old = MovementController.State
 	if newState == old then
@@ -364,19 +363,79 @@ local function setPhase(phase: GrapplePhase)
 	MovementController.GrappleChanged:Fire(phase)
 end
 
-local function isGrounded(c: CharCtx): boolean
-	if c.humanoid.FloorMaterial == Enum.Material.Air then
-		return false
-	end
-	local st = c.humanoid:GetState()
-	return st ~= Enum.HumanoidStateType.Jumping
-		and st ~= Enum.HumanoidStateType.Freefall
-		and st ~= Enum.HumanoidStateType.Physics
-end
-
 local function applyJumpPower(c: CharCtx)
 	c.humanoid.UseJumpPower = true
 	c.humanoid.JumpPower = jumpSpeed()
+end
+
+-- Writes the horizontal velocity of the root at once (boosts, wall jumps) and keeps the mover and the
+-- reconciliation in step with it, so the change is neither lagged nor mistaken for a bump.
+local function setHorizontalNow(c: CharCtx, h: Vector3, vy: number?)
+	vel = h
+	moverTarget = h
+	prevActual = h
+	frameActual = h
+	modelTime = os.clock()
+	if moverActive then
+		c.mover.PlaneVelocity = Vector2.new(h.X, h.Z)
+	end
+	local v = c.root.AssemblyLinearVelocity
+	c.root.AssemblyLinearVelocity = Vector3.new(h.X, vy or v.Y, h.Z)
+end
+
+-- Seconds to advance the model now (since it was last advanced, at most one frame) and marks it advanced.
+local function takeModelDt(frameDt: number): number
+	local t = os.clock()
+	local d = math.clamp(t - modelTime, 0, frameDt)
+	modelTime = t
+	return d
+end
+
+------------------------------------------------------------------------------------------------------
+-- Ground check (own spherecast; never FloorMaterial)
+
+-- Returns the raw contact, the feet gap (nil without floor) and the floor normal.
+local function probeGround(c: CharCtx, now: number, vy: number): (boolean, number?, Vector3)
+	local cfg = Movement.Ground
+	local root = c.root
+	local half = root.Size.Y / 2
+	local hip = c.humanoid.HipHeight
+	local drop = if now < hipDropUntil then hipDrop else 0
+	local tolerance = MovementMath.GroundTolerance(cfg.SnapTolerance, drop)
+	local radius = math.clamp(math.min(root.Size.X, root.Size.Z) * 0.45, 0.1, cfg.ProbeRadius)
+	local length = math.max(half + hip + tolerance + cfg.ProbeExtra - radius, 0.1)
+	local origin = root.Position
+	local down = Vector3.new(0, -length, 0)
+
+	local function judge(hit: RaycastResult?): (boolean, number?)
+		if not hit then
+			return false, nil
+		end
+		local gap = MovementMath.FeetGap(origin.Y, half, hip, hit.Position.Y)
+		return MovementMath.IsGroundContact(gap, hit.Normal.Y, tolerance, cfg.MaxSlopeDeg, vy, cfg), gap
+	end
+
+	local sphereHit = Workspace:Spherecast(origin, radius, down, solidParams)
+	local ok, gap = judge(sphereHit)
+	if ok then
+		-- Slope comes from the floor straight below: a sphere touching an edge reports a sideways normal.
+		local below = Workspace:Raycast(origin, Vector3.new(0, -(length + radius), 0), solidParams)
+		local normal = if below and below.Normal.Y > 0.5 then below.Normal else Vector3.yAxis
+		return true, gap, normal
+	end
+	-- A sphere on a step edge reports a sideways normal; the floor straight below decides then.
+	local rayHit = Workspace:Raycast(origin, Vector3.new(0, -(length + radius), 0), solidParams)
+	local rayOk, rayGap = judge(rayHit)
+	if rayOk then
+		return true, rayGap, (rayHit :: RaycastResult).Normal
+	end
+	return false, gap or rayGap, Vector3.yAxis
+end
+
+-- Leaves the ground now (jumps, launches): no ungrounded grace, contacts ignored while rising.
+local function forceAir(now: number)
+	MovementMath.ForceAir(groundFilter, now, Movement.Ground.JumpHold)
+	grounded = false
 end
 
 ------------------------------------------------------------------------------------------------------
@@ -386,7 +445,7 @@ local function stopFloat()
 	floatEndsAt = 0
 end
 
-local function updateVerticalAssist(c: CharCtx, now: number, grounded: boolean)
+local function updateVerticalAssist(c: CharCtx, now: number)
 	local g = Workspace.Gravity
 	local lift = c.lift
 	if grounded or MovementController.Grapple.Phase == "Attached" or g <= 0 then
@@ -394,34 +453,63 @@ local function updateVerticalAssist(c: CharCtx, now: number, grounded: boolean)
 		return
 	end
 	local vy = c.root.AssemblyLinearVelocity.Y
-	local gcfg = Movement.Grapple
-
-	-- Fraction of gravity felt this frame.
-	local scale = 1
-	if wallPart then
-		scale = Movement.Wallrun.GravityScale
-	elseif now < floatEndsAt and vy <= gcfg.ReleaseFloatMaxRise then
-		-- Ease from ReleaseFloatGravityScale back to 1 over the window (no sudden drop at the end).
-		local t = 1 - math.clamp((floatEndsAt - now) / math.max(gcfg.ReleaseFloatTime, 1e-3), 0, 1)
-		scale = gcfg.ReleaseFloatGravityScale + (1 - gcfg.ReleaseFloatGravityScale) * t * t
-	end
-
-	-- Smooth drag: 0 below DragStartSpeed, cancels the felt gravity at TerminalSpeed, slows back down
-	-- above it. A continuous function of velocity keeps it stable when only updated every 100 ms.
-	local fall = Movement.Fall
-	local drag = 0
-	local band = fall.TerminalSpeed - fall.DragStartSpeed
-	if fall.TerminalSpeed > 0 and band > 0 then
-		drag = math.clamp((-vy - fall.DragStartSpeed) / band, 0, fall.MaxDragFactor)
-	end
-
-	local up = c.root.AssemblyMass * g * ((1 - scale) + scale * drag)
+	local scale = MovementMath.GravityScale(
+		wallPart ~= nil,
+		floatEndsAt - now,
+		vy,
+		Movement.Wallrun.GravityScale,
+		Movement.Grapple
+	)
+	local drag = MovementMath.FallDrag(vy, Movement.Fall)
+	local up = c.root.AssemblyMass * MovementMath.LiftAccel(g, scale, drag)
 	if up < 1e-3 then
 		lift.Enabled = false
 	else
 		lift.Force = Vector3.new(0, up, 0)
 		lift.Enabled = true
 	end
+end
+
+------------------------------------------------------------------------------------------------------
+-- Horizontal mover
+
+local function setMoverOff(c: CharCtx)
+	c.mover.Enabled = false
+	moverActive = false
+	moverTarget = Vector3.zero
+end
+
+-- Drives the root toward `target` (horizontal). The Humanoid gets the same velocity as WalkSpeed + Move
+-- so its own controller agrees with the mover and Animate plays the matching run animation.
+local function driveMover(c: CharCtx, target: Vector3)
+	local mover = c.mover
+	mover.MaxForce = c.root.AssemblyMass * Movement.Mover.MaxAccel
+	mover.PlaneVelocity = Vector2.new(target.X, target.Z)
+	mover.Enabled = true
+	moverActive = true
+	moverTarget = target
+	prevActual = frameActual
+	local speed = target.Magnitude
+	c.humanoid.WalkSpeed = speed
+	if speed > 0.5 then
+		c.humanoid:Move(target / speed, false)
+	else
+		c.humanoid:Move(Vector3.zero, false)
+	end
+end
+
+-- Advances the ground / air model by dt and returns the new velocity and the mover target (half a frame
+-- ahead, so a target held for one frame matches the model's average over that frame).
+local function stepPlanar(
+	input: Vector3,
+	p: MovementMath.PlanarParams,
+	dt: number,
+	frameDt: number
+): (Vector3, Vector3)
+	local x, z = MovementMath.StepPlanar(vel.X, vel.Z, input.X, input.Z, p, dt)
+	local nv = Vector3.new(x, 0, z)
+	local tx, tz = MovementMath.StepPlanar(x, z, input.X, input.Z, p, frameDt * 0.5)
+	return nv, Vector3.new(tx, 0, tz)
 end
 
 ------------------------------------------------------------------------------------------------------
@@ -471,7 +559,7 @@ local function setJumpBlocked(c: CharCtx, blocked: boolean)
 	c.humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, not blocked)
 end
 
-local function setLow(c: CharCtx, on: boolean)
+local function setLow(c: CharCtx, on: boolean, now: number)
 	if on == low then
 		return
 	end
@@ -481,7 +569,13 @@ local function setLow(c: CharCtx, on: boolean)
 	end
 	low = on
 	if on then
-		c.humanoid.HipHeight = Movement.Slide.LowHipHeight
+		local lowHip = Movement.Slide.LowHipHeight
+		-- The root now settles lower; the ground check tolerates the drop for a moment.
+		hipDrop = math.max(c.defaultHipHeight - lowHip, 0)
+		hipDropUntil = now + Movement.Ground.HipDropWindow
+		c.humanoid.HipHeight = lowHip
+		local v = c.root.AssemblyLinearVelocity
+		c.root.AssemblyLinearVelocity = Vector3.new(v.X, math.min(v.Y, -Movement.Slide.StanceDropSpeed), v.Z)
 		if not lowGroupReady then
 			local ok, registered = pcall(function()
 				return PhysicsService:IsCollisionGroupRegistered(LOW_COLLISION_GROUP)
@@ -497,6 +591,7 @@ local function setLow(c: CharCtx, on: boolean)
 			end
 		end
 	else
+		hipDropUntil = 0
 		c.humanoid.HipHeight = c.defaultHipHeight
 		for part, group in c.lowParts do
 			if part.Parent then
@@ -511,43 +606,66 @@ end
 ------------------------------------------------------------------------------------------------------
 -- Jump (buffer, coyote time)
 
--- Launches a normal jump now (coyote jump or buffered jump on landing).
+-- Launches a normal jump now (ground jump, slide jump, coyote jump or buffered jump on landing).
 local function doJump(c: CharCtx, now: number)
 	local v = c.root.AssemblyLinearVelocity
 	c.root.AssemblyLinearVelocity = Vector3.new(v.X, jumpSpeed(), v.Z)
 	c.humanoid:ChangeState(Enum.HumanoidStateType.Jumping) -- animation state; same JumpPower
 	airJumpAvailable = false
 	jumpPressedAt = nil
-	momentumSetAt = now
+	forceAir(now)
+	wasGrounded = false
+	leftGroundAt = now
+	crouching = false
 end
 
 ------------------------------------------------------------------------------------------------------
 -- Slide
 
-local function startSlide(c: CharCtx, now: number, entrySpeed: number, dir: Vector3)
+-- Starts a slide if fast enough. Returns true if it started.
+local function startSlide(c: CharCtx, now: number, entrySpeed: number, dir: Vector3): boolean
+	local speed = MovementMath.SlideEntrySpeed(entrySpeed, Movement.Slide, Movement.Momentum.MaxCarriedSpeed)
+	if not speed then
+		return false
+	end
 	sliding = true
 	crouching = false
 	slideQueuedAt = nil
 	slideStartedAt = now
 	slideDir = dir
-	slideSpeed = math.min(entrySpeed + Movement.Slide.InitialBoost, Movement.Momentum.MaxCarriedSpeed)
-	setLow(c, true)
+	slideSpeed = speed
+	setLow(c, true, now)
+	setHorizontalNow(c, dir * speed, nil) -- the boost is immediate
 	setState("Slide")
+	return true
 end
 
--- Ends the slide motion. Stands up if there is room, otherwise stays crouched (grounded only).
-local function endSlide(c: CharCtx, now: number, grounded: boolean)
+-- Ends the slide motion (its speed carries on in the ground / air model). Stands up if there is room,
+-- otherwise stays crouched (grounded only).
+local function endSlide(c: CharCtx, now: number, onGround: boolean)
 	if not sliding then
 		return
 	end
 	sliding = false
 	lastSlideEndedAt = now
-	carriedSpeed = slideSpeed
-	heading = slideDir
-	momentumSetAt = now
+	-- Catch the slide up to now (a jump or C between frames must not carry a one-frame-old speed).
+	local elapsed = math.clamp(os.clock() - modelTime, 0, Movement.MaxStepDt)
+	slideSpeed = MovementMath.StepSlide(
+		slideSpeed,
+		slideDir.X,
+		slideDir.Z,
+		0,
+		0,
+		0,
+		Movement.Slide,
+		Movement.Momentum.MaxCarriedSpeed,
+		elapsed
+	)
+	modelTime = os.clock()
+	vel = slideDir * slideSpeed
 	if canStand(c) then
-		setLow(c, false)
-	elseif grounded then
+		setLow(c, false, now)
+	elseif onGround then
 		crouching = true
 	end
 end
@@ -559,25 +677,29 @@ local function isWallRunPart(inst: Instance): boolean
 	return inst:IsA("BasePart") and CollectionService:HasTag(inst, Tags.WallRun)
 end
 
-local function startWallrun(c: CharCtx, now: number, part: BasePart, normal: Vector3, tangent: Vector3)
-	local vel = c.root.AssemblyLinearVelocity
+local function startWallrun(
+	c: CharCtx,
+	now: number,
+	part: BasePart,
+	normal: Vector3,
+	tangent: Vector3,
+	along: number
+)
+	local v = c.root.AssemblyLinearVelocity
 	wallPart = part
 	wallNormal = normal
 	wallStartedAt = now
 	wallrunsThisAir += 1
 	airJumpAvailable = false
 	stopFloat()
-	local entrySpeed = math.max(horizontal(vel).Magnitude, Movement.Wallrun.MinSpeed)
-	carriedSpeed = math.min(entrySpeed, Movement.Momentum.MaxCarriedSpeed)
-	heading = tangent
-	momentumSetAt = now
-	local vy = math.clamp(vel.Y, Movement.Wallrun.EntryMinRise, Movement.Wallrun.EntryMaxRise)
-	c.root.AssemblyLinearVelocity = Vector3.new(vel.X, vy, vel.Z)
+	local speed = math.min(math.max(along, Movement.Wallrun.MinSpeed), Movement.Momentum.MaxCarriedSpeed)
+	local vy = math.clamp(v.Y, Movement.Wallrun.EntryMinRise, Movement.Wallrun.EntryMaxRise)
+	setHorizontalNow(c, tangent * speed, vy)
 	-- The anti-gravity itself comes from updateVerticalAssist (wallPart is set) later this frame.
 	setState("WallRun")
 end
 
-local function endWallrun(_c: CharCtx, now: number)
+local function endWallrun(now: number)
 	if not wallPart then
 		return
 	end
@@ -585,7 +707,6 @@ local function endWallrun(_c: CharCtx, now: number)
 	lastWallNormal = wallNormal
 	lastWallLeftAt = now
 	wallPart = nil
-	momentumSetAt = now
 end
 
 local function tryStartWallrun(c: CharCtx, now: number, input: Vector3): boolean
@@ -594,7 +715,7 @@ local function tryStartWallrun(c: CharCtx, now: number, input: Vector3): boolean
 		return false
 	end
 	local root = c.root
-	local hVel = horizontal(root.AssemblyLinearVelocity)
+	local hVel = vel
 	if hVel.Magnitude < cfg.MinSpeed then
 		return false
 	end
@@ -607,16 +728,20 @@ local function tryStartWallrun(c: CharCtx, now: number, input: Vector3): boolean
 	local reach = root.Size.X / 2 + cfg.DetectDistance
 	for _, dir in { side, -side } do
 		local hit = Workspace:Raycast(root.Position, dir * reach, excludeParams)
-		local usable = hit ~= nil
+		if
+			hit
 			and isWallRunPart(hit.Instance)
 			and math.abs(hit.Normal.Y) < 0.3
 			and hit.Instance ~= lastWallPart
-		if hit and usable then
+		then
 			local normal = unitOr(horizontal(hit.Normal), Vector3.zero)
 			local along = hVel - normal * hVel:Dot(normal)
-			local fastEnough = along.Magnitude >= cfg.MinSpeed
-			if normal.Magnitude > 0 and fastEnough and input:Dot(normal) <= cfg.AwayInputDot then
-				startWallrun(c, now, hit.Instance :: BasePart, normal, along.Unit)
+			if
+				normal.Magnitude > 0
+				and along.Magnitude >= cfg.MinSpeed
+				and input:Dot(normal) <= cfg.AwayInputDot
+			then
+				startWallrun(c, now, hit.Instance :: BasePart, normal, along.Unit, along.Magnitude)
 				return true
 			end
 		end
@@ -626,15 +751,17 @@ end
 
 local function wallJump(c: CharCtx, now: number, normal: Vector3)
 	local cfg = Movement.Wallrun
-	endWallrun(c, now)
+	local along = vel - normal * vel:Dot(normal)
+	endWallrun(now)
 	lastWallLeftAt = -math.huge -- consume coyote time
 	airJumpAvailable = false
 	jumpPressedAt = nil
-	local h = heading * carriedSpeed + normal * cfg.WallJumpAwaySpeed
-	c.root.AssemblyLinearVelocity = Vector3.new(h.X, wallJumpSpeed(), h.Z)
-	carriedSpeed = math.min(h.Magnitude, Movement.Momentum.MaxCarriedSpeed)
-	heading = unitOr(h, heading)
-	momentumSetAt = now
+	local h = along + normal * cfg.WallJumpAwaySpeed
+	if h.Magnitude > Movement.Momentum.MaxCarriedSpeed then
+		h = h.Unit * Movement.Momentum.MaxCarriedSpeed
+	end
+	setHorizontalNow(c, h, wallJumpSpeed())
+	forceAir(now)
 	setState("Air")
 end
 
@@ -648,11 +775,7 @@ local function tryWallJump(): boolean
 	if wallPart then
 		wallJump(c, now, wallNormal)
 		return true
-	elseif
-		lastWallPart
-		and now - lastWallLeftAt <= Movement.Wallrun.WallJumpCoyoteTime
-		and not isGrounded(c)
-	then
+	elseif lastWallPart and now - lastWallLeftAt <= Movement.Wallrun.WallJumpCoyoteTime and not grounded then
 		wallJump(c, now, lastWallNormal)
 		return true
 	end
@@ -743,11 +866,16 @@ local function endPull(c: CharCtx, now: number, reason: GrappleEndReason)
 	if alive and hum:GetState() == Enum.HumanoidStateType.Physics then
 		hum:ChangeState(Enum.HumanoidStateType.Freefall)
 	end
+	-- The release speed carries straight into the air model (no cut, no lag).
 	local hVel = horizontal(c.root.AssemblyLinearVelocity)
-	carriedSpeed = math.min(hVel.Magnitude, Movement.Momentum.MaxCarriedSpeed)
-	heading = unitOr(hVel, heading)
-	momentumSetAt = now
+	if hVel.Magnitude > Movement.Momentum.MaxCarriedSpeed then
+		hVel = hVel.Unit * Movement.Momentum.MaxCarriedSpeed
+	end
+	vel = hVel
+	modelTime = os.clock()
+	moverActive = false
 	wasGrounded = false
+	grounded = false
 	airJumpAvailable = false
 	lastAirY = c.root.Position.Y
 	lastAirVy = c.root.AssemblyLinearVelocity.Y
@@ -769,16 +897,17 @@ local function endPull(c: CharCtx, now: number, reason: GrappleEndReason)
 end
 
 local function attach(c: CharCtx, now: number, anchor: BasePart)
-	-- One mover: stop slide / wallrun / float before the pull takes over.
+	-- One mover: stop slide / wallrun / float and the horizontal mover before the pull takes over.
 	if sliding then
 		endSlide(c, now, false)
 	end
 	crouching = false
-	endWallrun(c, now)
+	endWallrun(now)
 	stopFloat()
 	airJumpAvailable = false
 	jumpPressedAt = nil
 	c.lift.Enabled = false
+	setMoverOff(c)
 	local point = anchor.Position
 	MovementController.Grapple.Anchor = anchor
 	MovementController.Grapple.Point = point
@@ -788,13 +917,16 @@ local function attach(c: CharCtx, now: number, anchor: BasePart)
 	c.pull.MaxForce = c.root.AssemblyMass * (Movement.Grapple.PullAccel + Workspace.Gravity)
 	c.pull.VectorVelocity = c.root.AssemblyLinearVelocity
 	c.pull.Enabled = true
+	local camera = Workspace.CurrentCamera
+	local look = if camera then camera.CFrame.LookVector else c.root.CFrame.LookVector
+	c.align.CFrame = CFrame.lookAt(Vector3.zero, unitOr(horizontal(look), Vector3.new(0, 0, -1)))
 	c.align.Enabled = true
-	setPhase("Attached")
-	setState("Grapple")
-	attachReported = true
+	attachReported = true -- before the signals: a listener ending the pull still sends the one Release
 	if grappleNet then
 		grappleNet:FireServer("Attach", anchor, point)
 	end
+	setPhase("Attached")
+	setState("Grapple")
 end
 
 local function updatePull(c: CharCtx, now: number, dt: number)
@@ -828,13 +960,11 @@ local function updatePull(c: CharCtx, now: number, dt: number)
 		return
 	end
 
-	-- Arrival. The target velocity is only refreshed once per frame (every 100 ms at 10 FPS), so:
-	--  - braking profile: never faster than the speed PullAccel * ArriveBrakeFactor can stop within the
-	--    distance left after one more frame of travel (the pull is acceleration-limited, so without this
-	--    it overshoots the anchor even at 60 FPS),
+	-- Arrival (Build 02 frame-rate fix, unchanged). The target velocity is only refreshed once per frame:
+	--  - braking profile: never faster than PullAccel * ArriveBrakeFactor can stop within the distance
+	--    left after one more frame of travel,
 	--  - the ease zone covers at least ArriveFrames frames of travel,
 	--  - the target never asks to pass the point before the next refresh.
-	-- Simulated at 60/30/15/10 FPS: no overshoot, settles in about 1 s at every rate.
 	local closing = math.max(c.root.AssemblyLinearVelocity:Dot(unitOr(toPoint, Vector3.zero)), 0)
 	local speed = cfg.PullSpeed
 	if cfg.ArriveBrakeFactor > 0 then
@@ -851,6 +981,7 @@ local function updatePull(c: CharCtx, now: number, dt: number)
 	if desired.Magnitude > cap then
 		desired = desired.Unit * cap
 	end
+	c.pull.MaxForce = c.root.AssemblyMass * (cfg.PullAccel + Workspace.Gravity)
 	c.pull.VectorVelocity = desired
 
 	local camera = Workspace.CurrentCamera
@@ -887,157 +1018,102 @@ local function updateGrapple(c: CharCtx, now: number, dt: number)
 end
 
 ------------------------------------------------------------------------------------------------------
--- Per-frame update
+-- Per-mode updates. Each returns the mover target; `vel` holds the model velocity afterwards.
 
-local function updateAir(c: CharCtx, now: number, dt: number, input: Vector3, hSpeed: number)
-	local m = Movement.Momentum
-	local base = baseSpeed(input)
-	local hum = c.humanoid
-	if carriedSpeed > base + 0.5 then
-		if heading.Magnitude < 0.5 then
-			heading = unitOr(horizontal(c.root.AssemblyLinearVelocity), unitOr(input, Vector3.zero))
-		end
-		if input.Magnitude > 0.1 then
-			local inputDir = input.Unit
-			if heading.Magnitude > 0.5 and inputDir:Dot(heading) < -0.5 then
-				carriedSpeed -= m.AirBrakeDecel * dt
-			else
-				heading = turnToward(heading, inputDir, m.AirTurnRate * dt)
-			end
-		end
-		carriedSpeed = math.max(base, carriedSpeed - m.AirDecel * dt)
-		-- Bumped into something: do not keep pushing at full speed.
-		if now - momentumSetAt > bumpGrace(dt) and hSpeed < carriedSpeed * 0.5 then
-			carriedSpeed = math.max(base, hSpeed)
-		end
-		hum.WalkSpeed = carriedSpeed
-		if heading.Magnitude > 0.5 then
-			hum:Move(heading, false)
-		end
-	else
-		carriedSpeed = base
-		heading = unitOr(horizontal(c.root.AssemblyLinearVelocity), heading)
-		hum.WalkSpeed = base
-	end
+local function updateAir(input: Vector3, dt: number, frameDt: number): Vector3
+	local p = MovementMath.AirParams(Movement, isSprinting() and input.Magnitude > 0.1)
+	local nv, target = stepPlanar(input, p, dt, frameDt)
+	vel = nv
+	return target
 end
 
-local function updateWallrun(
-	c: CharCtx,
-	now: number,
-	dt: number,
-	input: Vector3,
-	hSpeed: number,
-	grounded: boolean
-)
+local function updateGround(input: Vector3, dt: number, frameDt: number): Vector3
+	local sprint = isSprinting() and input.Magnitude > 0.1
+	local p = MovementMath.GroundParams(Movement, sprint and not crouching, crouching)
+	local nv, target = stepPlanar(input, p, dt, frameDt)
+	vel = nv
+	setState(if crouching then "Slide" elseif sprint then "Sprint" else "Ground")
+	return target
+end
+
+-- Returns the mover target, or nil if the wallrun ended (the caller continues in the air model).
+local function updateWallrun(c: CharCtx, now: number, dt: number, frameDt: number, input: Vector3): Vector3?
 	local cfg = Movement.Wallrun
 	local root = c.root
 	local reach = root.Size.X / 2 + cfg.DetectDistance + 0.5
 	local hit = Workspace:Raycast(root.Position, -wallNormal * reach, excludeParams)
 	local valid = hit ~= nil and isWallRunPart(hit.Instance) and math.abs(hit.Normal.Y) < 0.3
-	if grounded then
-		endWallrun(c, now)
-		return
-	end
+	local speed = (vel - wallNormal * vel:Dot(wallNormal)).Magnitude
 	if
 		not valid
 		or now - wallStartedAt >= cfg.MaxDuration
 		or input:Dot(wallNormal) > cfg.AwayInputDot
-		or carriedSpeed < cfg.MinSpeed * 0.7
-		or (now - wallStartedAt > math.max(0.2, 2.5 * dt) and hSpeed < cfg.MinSpeed * 0.5)
+		or speed < cfg.MinSpeed * 0.7
 	then
-		endWallrun(c, now)
-		setState("Air")
-		return
+		endWallrun(now)
+		return nil
 	end
 	local h = hit :: RaycastResult
 	wallPart = h.Instance :: BasePart
 	wallNormal = unitOr(horizontal(h.Normal), wallNormal)
-	local tangent = heading - wallNormal * heading:Dot(wallNormal)
+	local tangent = vel - wallNormal * vel:Dot(wallNormal)
 	if tangent.Magnitude < 0.1 then
-		endWallrun(c, now)
-		setState("Air")
-		return
+		endWallrun(now)
+		return nil
 	end
-	heading = tangent.Unit
-	carriedSpeed = math.max(carriedSpeed - Movement.Momentum.AirDecel * dt, 0)
-	c.humanoid.WalkSpeed = carriedSpeed
-	c.humanoid:Move(unitOr(heading - wallNormal * cfg.StickBias, heading), false)
+	local dir = tangent.Unit
+	local decel = Movement.Momentum.AirDecel
+	local newSpeed = math.max(speed - decel * dt, 0)
+	vel = dir * newSpeed
 	setState("WallRun")
+	local ahead = math.max(newSpeed - decel * frameDt * 0.5, 0)
+	return dir * ahead - wallNormal * cfg.StickSpeed
 end
 
-local function updateSlide(
-	c: CharCtx,
-	now: number,
-	dt: number,
-	input: Vector3,
-	hSpeed: number,
-	grounded: boolean
-)
+-- Returns the mover target, or nil if the slide ended (the caller continues with ground / air).
+local function updateSlide(c: CharCtx, now: number, frameDt: number, input: Vector3): Vector3?
 	local cfg = Movement.Slide
 	if not grounded then
-		endSlide(c, now, false)
-		return
-	end
-	if input.Magnitude > 0.1 then
-		slideDir = turnToward(slideDir, input.Unit, cfg.SteerRate * dt)
-	end
-	slideSpeed = math.max(slideSpeed - cfg.Friction * dt, cfg.CrouchSpeed)
-	if now - slideStartedAt > bumpGrace(dt) and hSpeed < slideSpeed * 0.5 then
-		slideSpeed = math.max(hSpeed, cfg.CrouchSpeed)
+		endSlide(c, now, false) -- catches the slide up to now
+		return nil
 	end
 	if now - slideStartedAt >= cfg.Duration then
 		endSlide(c, now, true)
-		return
+		return nil
 	end
-	c.humanoid.WalkSpeed = slideSpeed
-	c.humanoid:Move(slideDir, false)
+	local dt = takeModelDt(frameDt)
+	if bumped then
+		-- Hit something: continue from the real velocity (never faster than before).
+		slideSpeed = math.min(slideSpeed, math.max(vel.Magnitude, cfg.CrouchSpeed))
+		slideDir = unitOr(vel, slideDir)
+	end
+	local maxCarried = Movement.Momentum.MaxCarriedSpeed
+	local slope = MovementMath.SlopeAccel(
+		groundNormal.X,
+		groundNormal.Y,
+		groundNormal.Z,
+		slideDir.X,
+		slideDir.Z,
+		Workspace.Gravity
+	)
+	local s, dx, dz = MovementMath.StepSlide(
+		slideSpeed,
+		slideDir.X,
+		slideDir.Z,
+		input.X,
+		input.Z,
+		slope,
+		cfg,
+		maxCarried,
+		dt
+	)
+	slideSpeed = s
+	slideDir = Vector3.new(dx, 0, dz)
+	vel = slideDir * slideSpeed
 	setState("Slide")
-end
-
-local function updateGround(c: CharCtx, now: number, dt: number, input: Vector3, hSpeed: number)
-	local m = Movement.Momentum
-	local base = baseSpeed(input)
-	local hum = c.humanoid
-	if crouching then
-		hum.WalkSpeed = Movement.Slide.CrouchSpeed
-		carriedSpeed = Movement.Slide.CrouchSpeed
-		if input.Magnitude > 0.1 then
-			heading = input.Unit
-		end
-		setState("Slide")
-		return
-	end
-	if carriedSpeed > base + 0.5 then
-		-- Carrying speed from a landing, slide or wall jump: keep going along the heading and bleed the
-		-- extra off at GroundDecel. WASD turns the heading quickly, the opposite direction brakes, and no
-		-- input keeps the heading (the default controls would otherwise stop the character dead).
-		if heading.Magnitude < 0.5 then
-			heading = unitOr(horizontal(c.root.AssemblyLinearVelocity), unitOr(input, Vector3.zero))
-		end
-		if input.Magnitude > 0.1 then
-			local inputDir = input.Unit
-			if heading.Magnitude > 0.5 and inputDir:Dot(heading) < -0.5 then
-				carriedSpeed -= m.GroundBrakeDecel * dt
-			else
-				heading = turnToward(heading, inputDir, m.GroundTurnRate * dt)
-			end
-		end
-		carriedSpeed = math.max(base, carriedSpeed - m.GroundDecel * dt)
-		if now - momentumSetAt > bumpGrace(dt) and hSpeed < carriedSpeed * 0.5 then
-			carriedSpeed = math.max(base, hSpeed)
-		end
-		hum.WalkSpeed = carriedSpeed
-		if heading.Magnitude > 0.5 then
-			hum:Move(heading, false)
-		end
-	else
-		carriedSpeed = base
-		if input.Magnitude > 0.1 then
-			heading = input.Unit
-		end
-		hum.WalkSpeed = base
-	end
-	setState(if base == Movement.SprintSpeed then "Sprint" else "Ground")
+	local ts, tx, tz =
+		MovementMath.StepSlide(s, dx, dz, input.X, input.Z, slope, cfg, maxCarried, frameDt * 0.5)
+	return Vector3.new(tx, 0, tz) * ts
 end
 
 local function sendStateIfDue(now: number)
@@ -1058,10 +1134,11 @@ end
 
 -- Landing (first grounded frame after being airborne). At low frame rates this runs up to one frame
 -- after the real touchdown, so the impact speed is estimated from the last airborne sample and the drop
--- since then, and input windows include this frame's dt.
-local function onLanded(c: CharCtx, now: number, dt: number, vel: Vector3, hSpeed: number)
+-- since then, and input windows include this frame's dt. Horizontal speed is kept (the ground model
+-- bleeds any excess off smoothly).
+local function onLanded(c: CharCtx, now: number, dt: number)
 	wallrunsThisAir = 0
-	endWallrun(c, now)
+	endWallrun(now)
 	lastWallPart = nil
 	stopFloat()
 
@@ -1082,16 +1159,10 @@ local function onLanded(c: CharCtx, now: number, dt: number, vel: Vector3, hSpee
 	if pressed and now - pressed <= Movement.Jump.BufferTime + dt and not jumpHeld and not jumpBlocked then
 		-- Buffered jump (a held Space is already handled by the Humanoid's own auto-jump).
 		doJump(c, now)
-	else
-		local entry = math.max(hSpeed, carriedSpeed)
-		if
-			queued
-			and now - queued <= Movement.Slide.BufferTime + dt
-			and Movement.Slide.Enabled
-			and entry >= Movement.Slide.MinSpeedToSlide
-		then
-			startSlide(c, now, entry, unitOr(heading, unitOr(horizontal(vel), c.root.CFrame.LookVector)))
-		end
+	elseif queued and now - queued <= Movement.Slide.BufferTime + dt and Movement.Slide.Enabled then
+		local hVel = horizontal(c.root.AssemblyLinearVelocity)
+		local entry = math.max(hVel.Magnitude, vel.Magnitude)
+		startSlide(c, now, entry, unitOr(vel, unitOr(hVel, horizontal(c.root.CFrame.LookVector))))
 	end
 
 	MovementController.Landed:Fire(impact)
@@ -1110,42 +1181,91 @@ local function step(rawDt: number)
 
 	updateGrapple(c, now, dt)
 
-	local grounded = false
-	if MovementController.Grapple.Phase ~= "Attached" then
+	if MovementController.Grapple.Phase == "Attached" then
+		-- The pull owns the root; the next contact after it is a real landing.
+		setMoverOff(c)
+		groundFilter.grounded = false
+		groundFilter.lostAt = nil
+		grounded = false
+		wasGrounded = false
+	else
 		local input = worldInput()
-		local vel = c.root.AssemblyLinearVelocity
-		local hSpeed = horizontal(vel).Magnitude
-		grounded = isGrounded(c)
+		local v3 = c.root.AssemblyLinearVelocity
+		local actual = horizontal(v3)
+		frameActual = actual
+
+		-- 1. Reconcile the model with what physics did since the last target (collisions).
+		bumped = false
+		if moverActive then
+			local x, z, b = MovementMath.Reconcile(
+				vel.X,
+				vel.Z,
+				actual.X,
+				actual.Z,
+				prevActual.X,
+				prevActual.Z,
+				moverTarget.X,
+				moverTarget.Z,
+				Movement.Mover.MaxAccel,
+				rawDt,
+				Movement.Mover.ReconcileTolerance
+			)
+			vel = Vector3.new(x, 0, z)
+			bumped = b
+		else
+			vel = actual
+		end
+
+		-- 2. Ground.
+		local raw, gap, normal = probeGround(c, now, v3.Y)
+		rawGrounded = raw
+		groundGap = gap
+		groundNormal = normal
+		grounded = MovementMath.UpdateGroundFilter(groundFilter, raw, v3.Y, now, Movement.Ground)
 		if grounded then
 			airJumpAvailable = true -- before onLanded: a buffered jump there spends it again
 		end
-
 		if grounded and not wasGrounded then
-			onLanded(c, now, dt, vel, hSpeed)
+			wasGrounded = true
+			onLanded(c, now, dt)
 		elseif not grounded and wasGrounded then
-			momentumSetAt = now
+			wasGrounded = false
 			crouching = false
-			leftGroundAt = now
+			leftGroundAt = groundFilter.leftAt -- coyote time counts from the real loss of contact
 		end
-		wasGrounded = grounded
 
+		-- 3. One mode drives the mover. Each mode integrates the model over takeModelDt(dt): the time since
+		-- the model was last advanced (the previous step, a velocity write or a slide catch-up earlier this
+		-- frame), so nothing is integrated twice and a boost starts at full speed. Targets look half a
+		-- frame ahead.
+		local target: Vector3? = nil
 		if wallPart then
-			updateWallrun(c, now, dt, input, hSpeed, grounded)
-		elseif sliding then
-			updateSlide(c, now, dt, input, hSpeed, grounded)
-		elseif not grounded then
-			if not tryStartWallrun(c, now, input) then
-				updateAir(c, now, dt, input, hSpeed)
+			if grounded then
+				endWallrun(now)
+			else
+				target = updateWallrun(c, now, takeModelDt(dt), dt, input)
+			end
+		end
+		if not target and sliding then
+			target = updateSlide(c, now, dt, input)
+		end
+		if not target then
+			if grounded then
+				target = updateGround(input, takeModelDt(dt), dt)
+			elseif not wallPart and tryStartWallrun(c, now, input) then
+				target = updateWallrun(c, now, takeModelDt(dt), dt, input)
+			end
+			if not target then
+				target = updateAir(input, takeModelDt(dt), dt)
 				setState("Air")
 			end
-		else
-			updateGround(c, now, dt, input, hSpeed)
 		end
+		driveMover(c, target :: Vector3)
 
-		-- Stand up as soon as there is room; never jump into a low ceiling.
+		-- 4. Stand up as soon as there is room; never jump into a low ceiling.
 		if low and not sliding then
 			if canStand(c) then
-				setLow(c, false)
+				setLow(c, false, now)
 				crouching = false
 			else
 				setJumpBlocked(c, true)
@@ -1159,7 +1279,7 @@ local function step(rawDt: number)
 		lastAirY = c.root.Position.Y
 		lastAirVy = c.root.AssemblyLinearVelocity.Y
 	end
-	updateVerticalAssist(c, now, grounded)
+	updateVerticalAssist(c, now)
 
 	sendStateIfDue(now)
 end
@@ -1175,13 +1295,27 @@ local function onJumpPressed()
 	if tryWallJump() then
 		return
 	end
-	if isGrounded(c) then
-		return -- the Humanoid's own jump handles it
-	end
 	local now = os.clock()
+	if grounded then
+		-- Our own ground check decides (the Humanoid may still think it is falling into a slide stance).
+		if sliding or crouching or low then
+			if not canStand(c) then
+				return -- under something low: no jump
+			end
+			if sliding then
+				endSlide(c, now, true) -- slide jump: the slide speed carries into the air
+			end
+			setLow(c, false, now)
+		end
+		if jumpBlocked then
+			return
+		end
+		doJump(c, now)
+		return
+	end
 	-- Coyote time: walked (or slid) off a ledge and pressed jump a moment later. Not after a jump, wall
 	-- jump, wallrun or grapple (airJumpAvailable) and not while already rising.
-	local sinceLeft = if wasGrounded then 0 else now - leftGroundAt
+	local sinceLeft = now - leftGroundAt
 	if
 		airJumpAvailable
 		and not wallPart
@@ -1189,6 +1323,12 @@ local function onJumpPressed()
 		and sinceLeft <= Movement.Jump.CoyoteTime
 		and c.root.AssemblyLinearVelocity.Y < 1
 	then
+		if sliding then
+			endSlide(c, now, false)
+		end
+		if low and canStand(c) then
+			setLow(c, false, now)
+		end
 		doJump(c, now)
 		return
 	end
@@ -1202,15 +1342,15 @@ local function onSlidePressed()
 	end
 	local now = os.clock()
 	if wallPart then
-		endWallrun(c, now) -- drop off the wall
+		endWallrun(now) -- drop off the wall
 		setState("Air")
 		return
 	end
 	if sliding then
-		endSlide(c, now, isGrounded(c))
+		endSlide(c, now, grounded)
 		return
 	end
-	if not isGrounded(c) then
+	if not grounded then
 		slideQueuedAt = now
 		return
 	end
@@ -1218,11 +1358,9 @@ local function onSlidePressed()
 		return
 	end
 	local hVel = horizontal(c.root.AssemblyLinearVelocity)
-	local entry = hVel.Magnitude
-	if entry < Movement.Slide.MinSpeedToSlide then
-		return
-	end
-	startSlide(c, now, entry, unitOr(hVel, c.root.CFrame.LookVector))
+	local entry = math.max(hVel.Magnitude, vel.Magnitude)
+	local dir = unitOr(vel, unitOr(hVel, horizontal(c.root.CFrame.LookVector)))
+	startSlide(c, now, entry, dir)
 end
 
 local function onGrapplePressed()
@@ -1264,6 +1402,23 @@ end
 ------------------------------------------------------------------------------------------------------
 -- Character lifecycle
 
+local function resetModel()
+	vel = Vector3.zero
+	moverActive = false
+	moverTarget = Vector3.zero
+	prevActual = Vector3.zero
+	frameActual = Vector3.zero
+	modelTime = -math.huge
+	bumped = false
+	groundFilter = MovementMath.NewGroundFilter()
+	grounded = true
+	rawGrounded = true
+	groundGap = nil
+	groundNormal = Vector3.yAxis
+	hipDropUntil = 0
+	wasGrounded = true
+end
+
 local function teardown(reason: GrappleEndReason)
 	local c = ctx
 	if not c then
@@ -1272,24 +1427,26 @@ local function teardown(reason: GrappleEndReason)
 	local now = os.clock()
 	endPull(c, now, reason) -- no-op unless attached; sends the one Release
 	resetGrappleToIdle()
-	endWallrun(c, now)
+	endWallrun(now)
 	sliding = false
 	crouching = false
-	setLow(c, false)
-	setJumpBlocked(c, false)
+	if c.humanoid.Parent then
+		setLow(c, false, now)
+		setJumpBlocked(c, false)
+	end
 	for _, conn in c.conns do
 		conn:Disconnect()
 	end
 	table.clear(c.conns)
+	c.mover:Destroy()
 	c.pull:Destroy()
 	c.align:Destroy()
 	c.lift:Destroy()
 	c.attachment:Destroy()
 	ctx = nil
 
-	carriedSpeed = 0
-	heading = Vector3.zero
-	wasGrounded = true
+	resetModel()
+	low = false
 	slideQueuedAt = nil
 	lastSlideEndedAt = -math.huge
 	wallrunsThisAir = 0
@@ -1311,7 +1468,7 @@ local function onRecovered()
 	end
 	local now = os.clock()
 	endPull(c, now, "Recovered")
-	endWallrun(c, now)
+	endWallrun(now)
 	if sliding then
 		endSlide(c, now, true)
 	end
@@ -1319,8 +1476,8 @@ local function onRecovered()
 	jumpPressedAt = nil
 	stopFloat()
 	c.lift.Enabled = false
-	carriedSpeed = Movement.WalkSpeed
-	heading = Vector3.zero
+	setMoverOff(c)
+	resetModel()
 	c.root.AssemblyLinearVelocity = Vector3.zero
 	lastAirY = c.root.Position.Y
 	lastAirVy = 0
@@ -1345,6 +1502,21 @@ local function setupCharacter(character: Model)
 	local attachment = Instance.new("Attachment")
 	attachment.Name = "KartonMoverAttachment"
 	attachment.Parent = root
+
+	-- The one horizontal mover: planar (X/Z) velocity, force-limited so walls still stop it.
+	local mover = Instance.new("LinearVelocity")
+	mover.Name = "KartonHorizontalMover"
+	mover.Attachment0 = attachment
+	mover.RelativeTo = Enum.ActuatorRelativeTo.World
+	mover.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+	mover.PrimaryTangentAxis = Vector3.xAxis
+	mover.SecondaryTangentAxis = Vector3.zAxis
+	mover.PlaneVelocity = Vector2.zero
+	mover.ForceLimitsEnabled = true
+	mover.ForceLimitMode = Enum.ForceLimitMode.Magnitude
+	mover.MaxForce = 0
+	mover.Enabled = false
+	mover.Parent = root
 
 	local pull = Instance.new("LinearVelocity")
 	pull.Name = "KartonGrapplePull"
@@ -1380,6 +1552,7 @@ local function setupCharacter(character: Model)
 		root = root,
 		conns = {},
 		attachment = attachment,
+		mover = mover,
 		pull = pull,
 		align = align,
 		lift = lift,
@@ -1388,6 +1561,7 @@ local function setupCharacter(character: Model)
 		lowParts = {},
 	}
 	ctx = c
+	resetModel()
 	applyJumpPower(c)
 	refreshStandClearance(c)
 	lastAirY = root.Position.Y
@@ -1405,7 +1579,15 @@ local function setupCharacter(character: Model)
 		c.conns,
 		humanoid.StateChanged:Connect(function(_old: Enum.HumanoidStateType, new: Enum.HumanoidStateType)
 			if new == Enum.HumanoidStateType.Jumping and ctx == c then
-				airJumpAvailable = false -- a real jump: no coyote jump on top of it
+				-- The Humanoid's own jump (Space it handled, or held-Space auto-jump): leave the ground now.
+				airJumpAvailable = false
+				local now = os.clock()
+				if grounded then
+					forceAir(now)
+					wasGrounded = false
+					leftGroundAt = now
+					crouching = false
+				end
 			end
 		end)
 	)
@@ -1484,6 +1666,12 @@ function MovementController.GetDebugInfo(): DebugInfo
 		WalkSpeed = if ctx then ctx.humanoid.WalkSpeed else 0,
 		HasCharacter = ctx ~= nil,
 		StepError = lastStepError,
+		Grounded = ctx ~= nil and grounded,
+		RawGrounded = ctx ~= nil and rawGrounded,
+		GroundGap = if ctx then groundGap else nil,
+		TargetSpeed = if moverActive then moverTarget.Magnitude else 0,
+		MoverActive = moverActive,
+		Bumped = bumped,
 	}
 end
 
@@ -1496,7 +1684,7 @@ function MovementController.Start()
 	stateNet = Net.Event("MovementState")
 
 	-- Find the PlayerModule controls in the background so input and the step bind right away. Until
-	-- (or unless) they are found, getMoveVector falls back to Humanoid.MoveDirection.
+	-- (or unless) they are found, getMoveVector reads the movement keys directly.
 	task.spawn(function()
 		local requireAny: any = require -- PlayerModule is a Roblox-provided module (not statically typed)
 		local lastError = "PlayerModule not found"
@@ -1515,9 +1703,7 @@ function MovementController.Start()
 			end
 			task.wait(2)
 		end
-		warn(
-			`[Karton] MovementController: no PlayerModule controls ({lastError}); using Humanoid.MoveDirection`
-		)
+		warn(`[Karton] MovementController: no PlayerModule controls ({lastError}); reading WASD directly`)
 	end)
 
 	if InputController then

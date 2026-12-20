@@ -66,3 +66,6 @@ Sounds: only built-in `rbxasset://sounds/...` paths that ship with the client, o
   (UpperTorso -> Grip). `RifleModel` adds `Support` and `MagWell` attachments.
 - `AudioController.Play(name, speed?, volume?)`, `SetVolume(0..1)`; `CameraController.GetRollScale()`.
 - MovementService MoveState throttle defers (never drops) the newest report.
+- Movement overhaul: `GetDebugInfo()` also returns `Grounded`, `RawGrounded`, `GroundGap`, `TargetSpeed`, `MoverActive`,
+  `Bumped`. Pure movement math lives in `Shared.Rules.MovementMath` (tests/movement.spec.luau). The ground check and a
+  planar LinearVelocity mover replace Humanoid FloorMaterial/WalkSpeed for gameplay speed.
