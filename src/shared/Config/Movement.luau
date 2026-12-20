@@ -25,6 +25,24 @@
 	  Grapple.ArriveBrakeFactor 0.8 (pull brakes from ~23 studs out instead of overshooting the anchor),
 	  Jump.BufferTime 0.12, Jump.CoyoteTime 0.1, Momentum.GroundBrakeDecel 90, Momentum.BumpGrace 0.15,
 	  Slide.StandMargin 0.25.
+
+	Build 02 movement overhaul (Build 02 value -> overhaul value). All TEMP. Reason: Sven's playtest, the
+	slide "triggers but doesn't go into a slide" (the controller trusted Humanoid.FloorMaterial, the HipHeight
+	drop read as airborne and ended the slide at once) and the Humanoid fought the carried speed.
+	  Ground check            Humanoid FloorMaterial/state -> own spherecast (Ground.*), 0.08 s ungrounded grace
+	  Horizontal mover        Humanoid WalkSpeed + Move -> one planar LinearVelocity (Mover.*) driven by an
+	                          accel/friction model; the Humanoid only gets matching WalkSpeed/Move (animation)
+	  ground accel / stop     instant (Humanoid) -> Momentum.GroundAccel 200 / Momentum.GroundFriction 160
+	  air control             instant up to walk/sprint speed (Humanoid) -> Momentum.AirAccel 80
+	                          (Momentum.AirFriction 0: no drag below base speed in the air)
+	  Slide.MinSpeedToSlide   22 -> 10 (a run at walk speed slides too, with Slide.RunBoost 8)
+	  Slide.FullBoostSpeed    new 22 (from here the full InitialBoost 12 applies, as before)
+	  Slide.SteerRate         1.2 -> 1.5
+	  Slide.SlopeGravityScale new 1 (slides speed up downhill, slow uphill)
+	  Slide.StanceDropSpeed   new 20 (the root drops into the low stance instead of free-falling)
+	  Wallrun.StickBias 0.2 (Move lean) -> Wallrun.StickSpeed 2.5 studs/s into the wall
+	  Momentum.BumpGrace 0.15 -> removed (bumps come from Mover.ReconcileTolerance)
+	Unchanged: Gravity, JumpHeight, WallJumpHeight, SprintSpeed, WalkSpeed, wallrun timing, grapple values.
 ]]
 
 local Movement = {
@@ -54,29 +72,55 @@ local Movement = {
 
 	-- Speed above the current base speed (walk/sprint) bleeds off at these rates (studs/s^2).
 	Momentum = {
+		GroundAccel = 200, -- TEMP toward the WASD velocity at or below walk/sprint speed (0 -> 30 in 0.15 s)
+		GroundFriction = 160, -- TEMP stopping without WASD at or below walk/sprint speed (30 -> 0 in 0.19 s)
 		GroundDecel = 60, -- TEMP landing with grapple speed: back to sprint speed in well under a second
 		GroundTurnRate = 10, -- TEMP radians/s the ground heading turns toward WASD while carrying speed
 		GroundBrakeDecel = 90, -- TEMP holding the opposite direction on the ground while carrying speed
+		AirAccel = 80, -- TEMP air control toward the WASD velocity at or below walk/sprint speed
+		AirFriction = 0, -- TEMP drag without WASD in the air at or below walk/sprint speed
 		AirDecel = 6, -- TEMP carried speed lost per second in the air (keeps release arcs long)
 		AirTurnRate = 3.0, -- TEMP radians/s the air heading can turn toward WASD while carrying speed
 		AirBrakeDecel = 40, -- TEMP holding the opposite direction in the air brakes this hard
 		MaxCarriedSpeed = 110, -- TEMP hard cap on any carried horizontal speed
-		BumpGrace = 0.15, -- TEMP s after a speed change before "bumped into something" may cut speed
+	},
+
+	-- Own ground check: a spherecast down from the root against solid, non-character, non-Cosmetic parts.
+	Ground = {
+		ProbeRadius = 0.45, -- TEMP sphere radius (studs), at most 45% of the root's smaller width
+		SnapTolerance = 0.6, -- TEMP feet up to this far above the floor still count as standing
+		ProbeExtra = 1.0, -- TEMP the cast reaches this far past the tolerance (debug gap readout)
+		UngroundedGrace = 0.08, -- TEMP lost contact this long before leaving a ground state (steps, bumps)
+		LeaveRiseSpeed = 8, -- TEMP rising faster than this leaves the ground at once (jumps, ramp launches)
+		RisingGap = 0.2, -- TEMP ... once the feet are this far off the floor
+		JumpHold = 0.15, -- TEMP after a jump, floor contacts are ignored this long while still rising
+		MaxSlopeDeg = 55, -- TEMP steeper floors are not ground
+		HipDropWindow = 0.35, -- TEMP after lowering HipHeight the tolerance includes the drop this long
+	},
+
+	-- The one horizontal mover (a planar LinearVelocity on the root). Vertical stays with physics.
+	Mover = {
+		MaxAccel = 400, -- TEMP studs/s^2 force limit (times mass): follows the model, still yields to walls
+		ReconcileTolerance = 4, -- TEMP studs/s behind the expected velocity counts as a bump (adopt actual)
 	},
 
 	Slide = {
 		Enabled = true,
-		MinSpeedToSlide = 22, -- TEMP horizontal speed needed to start (sprint gets you there)
-		InitialBoost = 12, -- TEMP extra speed added on slide start
+		MinSpeedToSlide = 10, -- TEMP horizontal speed needed to start (a run at walk speed is enough)
+		FullBoostSpeed = 22, -- TEMP from this entry speed the full InitialBoost applies (sprint gets you there)
+		InitialBoost = 12, -- TEMP extra speed added on slide start from a sprint
+		RunBoost = 8, -- TEMP extra speed added on slide start below FullBoostSpeed
 		Friction = 18, -- TEMP speed lost per second while sliding
 		Duration = 1.0, -- TEMP slide length before it settles into a crouch / stand
 		Cooldown = 0.4, -- TEMP between slides
-		SteerRate = 1.2, -- TEMP radians/s the slide direction turns toward WASD
+		SteerRate = 1.5, -- TEMP radians/s the slide direction turns toward WASD
+		SlopeGravityScale = 1, -- TEMP share of the slope's gravity that speeds up / slows the slide
 		CrouchSpeed = 10, -- TEMP speed while kept crouched under something low after a slide
 		BufferTime = 0.3, -- TEMP pressing slide this long before landing starts a slide on landing
 		LowHipHeight = 0.6, -- TEMP Humanoid.HipHeight while low (R15 root then spans ~0.6..2.7 studs)
 		StandClearance = 5.2, -- TEMP minimum free height above the feet needed to stand up again
 		StandMargin = 0.25, -- TEMP added to the measured standing height (feet to head top)
+		StanceDropSpeed = 20, -- TEMP downward speed given on slide start so the root settles low quickly
 	},
 
 	Wallrun = {
@@ -88,7 +132,7 @@ local Movement = {
 		MinHeight = 1.5, -- TEMP feet must be at least this high above the floor to start
 		EntryMaxRise = 8, -- TEMP vertical speed is clamped into [EntryMinRise, EntryMaxRise] on entry
 		EntryMinRise = -2, -- TEMP
-		StickBias = 0.2, -- TEMP how much the Move direction leans into the wall to stay attached
+		StickSpeed = 2.5, -- TEMP studs/s the mover pushes into the wall to stay attached
 		AwayInputDot = 0.6, -- TEMP pushing away from the wall harder than this detaches
 		MaxPerAirtime = 3, -- TEMP wallruns allowed before touching the ground again
 		WallJumpHeight = 5.16, -- TEMP studs; vertical speed derived from gravity (Build 01: 45 at 196.2)

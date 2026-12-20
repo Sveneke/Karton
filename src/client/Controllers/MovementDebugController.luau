@@ -9,6 +9,10 @@
 	                    so physics substeps the way it does on a slow machine).
 	F6 (DebugRunReset)  clear the run log.
 
+	Overlay line "grounded" (Build 02 overhaul): MovementController's own ground check (filtered, with the raw
+	contact and the feet gap above the floor) and the horizontal mover's target speed ("off" while the
+	grapple pulls). "BUMP" marks a frame where a collision made the model adopt the real velocity.
+
 	Run log (last 6 runs, newest first) so successive runs on the same route can be compared:
 	  - A run starts the first time the character leaves the ground while no run is active (after spawning,
 	    after landing on a spawn pad, or after the previous run ended).
@@ -191,6 +195,18 @@ local function buildText(): string
 	if info then
 		table.insert(lines, `state {info.State}  grapple {info.GrapplePhase}`)
 		table.insert(lines, `speed H {fmt(info.Speed, 1)}  V {fmt(info.VerticalSpeed, 1)} studs/s`)
+		-- Build 02 overhaul: own ground check and the horizontal mover (guarded: older controllers lack them)
+		if info.Grounded ~= nil then
+			local gap = fmt(info.GroundGap, 2)
+			local mover = if info.MoverActive then fmt(info.TargetSpeed, 1) else "off"
+			local bump = if info.Bumped then "  BUMP" else ""
+			table.insert(
+				lines,
+				`grounded {if info.Grounded then "yes" else "no"} (raw {if info.RawGrounded
+					then "yes"
+					else "no"}` .. `, gap {gap})  target {mover}{bump}`
+			)
+		end
 		local since, cooldown, float =
 			fmt(info.SinceRelease, 2), fmt(info.CooldownLeft, 2), fmt(info.FloatLeft, 2)
 		table.insert(lines, `release {since}s ago  cooldown {cooldown}  float {float}`)
@@ -253,7 +269,7 @@ local function buildGui()
 	text.Name = "Info"
 	text.AnchorPoint = Vector2.new(0, 0)
 	text.Position = UDim2.fromOffset(8, 64) -- below the Roblox top bar, far from the reticle
-	text.Size = UDim2.fromOffset(400, 0)
+	text.Size = UDim2.fromOffset(440, 0)
 	text.AutomaticSize = Enum.AutomaticSize.Y
 	text.BackgroundColor3 = Color3.new(0, 0, 0)
 	text.BackgroundTransparency = 0.45

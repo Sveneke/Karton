@@ -16,3 +16,6 @@
 - The third-person rifle stock sinks into the right chest a little; while grappling the left hand leaves the rifle.
 - F4's simulated frame cap busy-waits the client; Roblox may throttle physics differently than on a genuinely slow PC.
 - Shot sound is silent (no authorized gunshot sound yet). Other sounds are re-pitched stock character sounds.
+- Movement overhaul (Build 02 repair): air control is deliberately low (Movement.Momentum.AirAccel), and there is no ground snap, so bumps at high speed can launch you. Both TEMP, tune after playtest.
+- On Sven's Studio the PlayerModule controls are not found; movement then reads WASD/arrow keys directly. Gamepad and mobile input need the controls (later).
+- A slide that starts less than about 3 studs before the low beam can clip it while the stance drops.
